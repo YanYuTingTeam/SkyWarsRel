@@ -14,7 +14,6 @@ import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.player.PlayerTeleportEvent.TeleportCause;
 import org.bukkit.inventory.ItemStack;
@@ -24,7 +23,7 @@ import org.bukkit.scheduler.BukkitTask;
 import com.walrusone.skywarsreloaded.SkyWarsReloaded;
 import com.walrusone.skywarsreloaded.enums.GameType;
 import com.walrusone.skywarsreloaded.game.GameMap;
-import com.walrusone.skywarsreloaded.game.TeamCard;
+import com.walrusone.skywarsreloaded.menus.gameoptions.objects.CoordLoc;
 import com.walrusone.skywarsreloaded.managers.MatchManager;
 import com.walrusone.skywarsreloaded.utilities.Messaging;
 import com.walrusone.skywarsreloaded.utilities.PatrolUtils;
@@ -47,99 +46,91 @@ public class SpectateListener implements Listener{
                 }
         }
         
-        @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-        public void onSpectatorDamaged(EntityDamageEvent e) {
-                if (e.getEntity() instanceof Player) {
-                        final Player player = (Player) e.getEntity();
-                        final GameMap gameMap = MatchManager.get().getSpectatorMap(player);
-                        if (gameMap == null) {
-                                return;
-                        }
-                        e.setCancelled(true);
-                        if (e.getCause() == DamageCause.VOID) {
-                                World world = gameMap.getCurrentWorld();
-                                Location spectateSpawn = new Location(world, 0, 0, 0);
-                                player.teleport(spectateSpawn);
-                        }
-                }
-                
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onSpectatorDamaged(EntityDamageEvent event) {
+        if (!(event.getEntity() instanceof Player)) {
+            return;
         }
-        
-        @EventHandler
-        public void onPlayerQuit(PlayerQuitEvent e) {
-                final Player player = e.getPlayer();
-                final GameMap gameMap = MatchManager.get().getSpectatorMap(player);
-                if (gameMap == null) {
-                        return;
-                }
-                gameMap.getSpectators().remove(player.getUniqueId());
-                MatchManager.get().removeSpectator(player);
+        Player player = (Player) event.getEntity();
+        MatchManager manager = MatchManager.get();
+        GameMap gameMap = manager.getSpectatorMap(player);
+        if (gameMap == null) {
+            return;
         }
-                
-        @EventHandler(priority = EventPriority.NORMAL)
-        public void onInventoryClick(InventoryClickEvent e) {
-                final Player player = (Player) e.getWhoClicked();
-                final GameMap gameMap = MatchManager.get().getSpectatorMap(player);
-                if (gameMap == null) {
-                        return;
-                }
-                int slot = e.getSlot();
-                if (slot == 8) {
-                        player.closeInventory();
-                        gameMap.getSpectators().remove(player.getUniqueId());
-                        MatchManager.get().removeSpectator(player);
-                } else if (slot == 7) {
-                        e.setCancelled(true);
-                        boolean hasGame = false;
-                        for (GameMap gMap : GameMap.getPlayableArenas(GameType.ALL)) {
-                                if (gMap.canAddPlayer()) {
-                                        hasGame = true;
-                                        break;
-                                }
-                        }
-                        if (!hasGame) {
-                                return;
-                        }
-                        player.closeInventory();
-                        Util.get().cancelFireworks(player);
-                        player.setAllowFlight(false);
-                        player.setFlying(false);
-                        gameMap.getSpectators().remove(player.getUniqueId());
-                        for (TeamCard tCard : gameMap.getTeamCards()) {
-                                tCard.getDead().remove(player.getUniqueId());
-                        }
-                        gameMap.removePlayer(player.getUniqueId());
-                        MatchManager.get().removeSpectator(player, true);
-                        new BukkitRunnable() {
-                                @Override
-                                public void run() {
-                                        boolean joined = MatchManager.get().joinGame(player, GameType.ALL);
-                                        int count = 0;
-                                        while (count < 4 && !joined) {
-                                                joined = MatchManager.get().joinGame(player, GameType.ALL);
-                                                count++;
-                                        }
-                                        if (!joined) {
-                                                player.sendMessage(new Messaging.MessageFormatter().format("error.could-not-join"));
-                                        }
-                                }
-                        }.runTaskLater(SkyWarsReloaded.get(), 5);
-                } else if (slot >= 9 && slot <= 35) {
-                        player.closeInventory();
-                        ItemStack item = e.getCurrentItem();
-                        if (item != null && !item.getType().equals(Material.AIR)) {
-                                String name = ChatColor.stripColor(item.getItemMeta().getDisplayName());
-                                Player toSpec = SkyWarsReloaded.get().getServer().getPlayer(name);
-                    if (toSpec != null) {
-                                if (!gameMap.mapContainsDead(toSpec.getUniqueId()) && player != null) {
-                                        player.teleport(toSpec.getLocation(), TeleportCause.END_PORTAL);
-                                }
-                    }
-                        }
-                }
+        World world = gameMap.getCurrentWorld();
+        if (!manager.canUseArenaPlayer(player, gameMap, world, gameMap.getRound())) {
+            return;
+        }
+        event.setCancelled(true);
+        CoordLoc spawn = gameMap.getSpectateSpawn();
+        if (event.getCause() == DamageCause.VOID && spawn != null && !player.isDead()) {
+            player.teleport(new Location(world, spawn.getX(), spawn.getY(), spawn.getZ()), TeleportCause.END_PORTAL);
+        }
+    }
 
+    @EventHandler(priority = EventPriority.NORMAL)
+    public void onInventoryClick(InventoryClickEvent event) {
+        if (!(event.getWhoClicked() instanceof Player)
+                || event.getRawSlot() < event.getView().getTopInventory().getSize()
+                || event.getRawSlot() >= event.getView().countSlots()) {
+            return;
         }
-        
+        Player player = (Player) event.getWhoClicked();
+        MatchManager manager = MatchManager.get();
+        GameMap gameMap = manager.getSpectatorMap(player);
+        if (gameMap == null || player.isDead()
+                || !manager.canUseArenaPlayer(player, gameMap, gameMap.getCurrentWorld(), gameMap.getRound())) {
+            return;
+        }
+
+        int slot = event.getSlot();
+        if (slot == 8) {
+            event.setCancelled(true);
+            player.closeInventory();
+            manager.removeSpectator(player);
+        } else if (slot == 7) {
+            event.setCancelled(true);
+            boolean available = GameMap.getPlayableArenas(GameType.ALL).stream().anyMatch(GameMap::canAddPlayer);
+            if (!available) {
+                return;
+            }
+            player.closeInventory();
+            Util.get().cancelFireworks(player);
+            player.setAllowFlight(false);
+            player.setFlying(false);
+            if (gameMap.getTeamSize() > 1 && gameMap.mapContainsDead(player.getUniqueId())) {
+                gameMap.removePlayer(player.getUniqueId());
+            }
+            manager.removeSpectator(player, true);
+
+            new BukkitRunnable() {
+                @Override
+                public void run() {
+                    if (!manager.isCurrentPlayer(player) || player.isDead() || manager.isSpectating(player)
+                            || manager.getPlayerMap(player) != null || !Util.get().isSpawnWorld(player.getWorld())) {
+                        return;
+                    }
+                    if (!manager.joinGame(player, GameType.ALL)) {
+                        player.sendMessage(new Messaging.MessageFormatter().format("error.could-not-join"));
+                    }
+                }
+            }.runTaskLater(SkyWarsReloaded.get(), 5L);
+        } else if (slot >= 9 && slot <= 35) {
+            event.setCancelled(true);
+            ItemStack item = event.getCurrentItem();
+            if (item == null || item.getType() == Material.AIR || !item.hasItemMeta() || !item.getItemMeta().hasDisplayName()) {
+                return;
+            }
+            String name = ChatColor.stripColor(item.getItemMeta().getDisplayName());
+            Player target = SkyWarsReloaded.get().getServer().getPlayerExact(name);
+            if (target != null && manager.getPlayerMap(target) == gameMap && !manager.isSpectating(target)
+                    && !target.isDead() && target.getWorld() == gameMap.getCurrentWorld()) {
+                player.closeInventory();
+                player.teleport(target.getLocation(), TeleportCause.END_PORTAL);
+            }
+        }
+    }
+
         @EventHandler(priority = EventPriority.NORMAL)
         public void onPlayerMove(PlayerMoveEvent e) {
                 if(teleportRequests.containsKey(e.getPlayer().getUniqueId().toString())) {

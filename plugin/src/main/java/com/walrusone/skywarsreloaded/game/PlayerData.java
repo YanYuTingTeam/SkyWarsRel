@@ -15,6 +15,7 @@ import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scoreboard.Scoreboard;
 
 import com.walrusone.skywarsreloaded.SkyWarsReloaded;
+import com.walrusone.skywarsreloaded.managers.MatchManager;
 import com.walrusone.skywarsreloaded.managers.PlayerStat;
 import com.walrusone.skywarsreloaded.utilities.Tagged;
 import com.walrusone.skywarsreloaded.utilities.PatrolUtils;
@@ -22,7 +23,8 @@ import com.walrusone.skywarsreloaded.utilities.Util;
 
 public class PlayerData {
 	    private static ArrayList<PlayerData> playerData;
-	    private UUID uuid;
+	    private final UUID uuid;
+	    private Player sessionPlayer;
 	    private Scoreboard sb;
 		private Tagged taggedBy;
 		private Inventory inv;
@@ -31,6 +33,7 @@ public class PlayerData {
 		private float sat;
 		private float xp;
 		private boolean beingRestored;
+		private boolean restoreOnRespawn;
 	    
 	    public PlayerData(final Player p) {
 	    	if (SkyWarsReloaded.getCfg().debugEnabled()) {
@@ -38,6 +41,7 @@ public class PlayerData {
 	    	}
 	    	this.beingRestored = false;
 	        this.uuid = p.getUniqueId();
+	        this.sessionPlayer = p;
 	        this.sb = p.getScoreboard();
 	        this.health = p.getHealth();
 	        this.food = p.getFoodLevel();
@@ -69,13 +73,25 @@ public class PlayerData {
 			restore(playerQuit, false);
 		}
 
+		public boolean isRestoreOnRespawn() {
+			return restoreOnRespawn;
+		}
+
+		public void setRestoreOnRespawn(boolean restoreOnRespawn) {
+			this.restoreOnRespawn = restoreOnRespawn;
+		}
+
 		public void restore(boolean playerQuit, boolean skipBungee) {
 			if (!beingRestored) {
-				beingRestored = true;
 		        final Player player = this.getPlayer();
 		        if (player == null || PatrolUtils.isPatrolling(player)) {
 		            return;
 		        }
+		        if (player.isDead() || player.getHealth() <= 0) {
+		            setRestoreOnRespawn(true);
+		            return;
+		        }
+		        beingRestored = true;
 		        
 				if (SkyWarsReloaded.getCfg().debugEnabled()) {
 		        	Util.get().logToFile(ChatColor.RED + "[skywars] " + ChatColor.YELLOW + "Restoring " + player.getName());
@@ -112,43 +128,53 @@ public class PlayerData {
 		        }
 		        
 		        final Location respawn = SkyWarsReloaded.getCfg().getSpawn();
-		        if (SkyWarsReloaded.get().isEnabled()) {
-		            if (playerQuit) {
-                        player.teleport(respawn, TeleportCause.END_PORTAL);
-                    } else {
-                        new BukkitRunnable() {
-                            @Override
-                            public void run() {
-                                if (PatrolUtils.isPatrolling(player)) return;
-                                player.teleport(respawn, TeleportCause.END_PORTAL);
-                            }
-                        }.runTaskLater(SkyWarsReloaded.get(), 2);
-                    }
-				} else {
-					player.teleport(respawn, TeleportCause.END_PORTAL);
-				}
+		        if (respawn != null) {
+		            if (playerQuit || skipBungee || !SkyWarsReloaded.get().isEnabled()) {
+		                player.teleport(respawn, TeleportCause.END_PORTAL);
+		            } else {
+		                Bukkit.getScheduler().runTaskLater(SkyWarsReloaded.get(), () -> {
+		                    if (canFinishRestore(player)) {
+		                        player.teleport(respawn, TeleportCause.END_PORTAL);
+		                    }
+		                }, 2L);
+		            }
+		        }
 
 		        
 		    	if (SkyWarsReloaded.getCfg().debugEnabled()) {
 		        	Util.get().logToFile(ChatColor.RED + "[skywars] " + ChatColor.YELLOW + "Finished restoring " + player.getName() + ". Teleporting to Spawn");
 		    	}
-				if (SkyWarsReloaded.getCfg().bungeeMode() && !skipBungee) {
+				if (SkyWarsReloaded.get().isEnabled() && SkyWarsReloaded.getCfg().bungeeMode() && !skipBungee) {
 					new BukkitRunnable() {
 						@Override
 						public void run() {
-							if (PatrolUtils.isPatrolling(player)) return;
-							String uuid = player.getUniqueId().toString();
-							SkyWarsReloaded.get().sendBungeeMsg(player, "Connect", SkyWarsReloaded.getCfg().getBungeeLobby());
-							PlayerStat remove = PlayerStat.getPlayerStats(uuid);
-							PlayerStat.getPlayers().remove(remove);
+							if (canFinishRestore(player)) {
+								SkyWarsReloaded.get().sendBungeeMsg(player, "Connect", SkyWarsReloaded.getCfg().getBungeeLobby());
+							}
 						}
 					}.runTaskLater(SkyWarsReloaded.get(), 5);
 				}
 			}
 	    }
 	    
+	    private boolean canFinishRestore(Player capturedPlayer) {
+	        MatchManager matches = MatchManager.get();
+	        return getPlayer() == capturedPlayer && capturedPlayer.isOnline() && !PatrolUtils.isPatrolling(capturedPlayer)
+	                && PlayerData.getPlayerData(uuid) == null && matches.getPlayerMap(capturedPlayer) == null
+	                && !matches.isSpectating(capturedPlayer);
+	    }
+
+	    public boolean reattachPlayer(Player replacement) {
+	        if (!isRestoreOnRespawn() || !replacement.isOnline()
+	                || !uuid.equals(replacement.getUniqueId()) || Bukkit.getPlayer(uuid) != replacement) {
+	            return false;
+	        }
+	        sessionPlayer = replacement;
+	        return true;
+	    }
+
 	    public Player getPlayer() {
-	        return SkyWarsReloaded.get().getServer().getPlayer(this.uuid);
+	        return Bukkit.getPlayer(uuid) == sessionPlayer ? sessionPlayer : null;
 	    }
 	    
 	    public UUID getUuid() {

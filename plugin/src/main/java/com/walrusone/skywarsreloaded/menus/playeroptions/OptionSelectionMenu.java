@@ -8,7 +8,6 @@ import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.scheduler.BukkitRunnable;
 
 import com.google.common.collect.Lists;
 import com.walrusone.skywarsreloaded.SkyWarsReloaded;
@@ -39,6 +38,9 @@ public class OptionSelectionMenu {
     	default: availableItems = GlassColorOption.getPlayerOptions();
     	}
 
+		if (availableItems.isEmpty()) {
+			return;
+		}
 		String menuName = new Messaging.MessageFormatter().format(availableItems.get(0).getMenuName());
 		int menuSize = availableItems.get(0).getMenuSize();
         
@@ -47,12 +49,8 @@ public class OptionSelectionMenu {
         int level = Util.get().getPlayerLevel(player);
                
         for (PlayerOption option: availableItems) {
-			int page = option.getPage() - 1;
+			int page = Math.max(1, option.getPage()) - 1;
 			int position = option.getPosition();
-
-			if (page < 0) {
-				option.setPage(1);
-			}
 
 			if (position < 0 || position >= menuSize) {
 				position = 1;
@@ -125,6 +123,11 @@ public class OptionSelectionMenu {
             if (option == null) {
                 return;
             }
+            PlayerStat ps = PlayerStat.getPlayerStats(player);
+            if (ps == null || !ps.isInitialized()) {
+                player.sendMessage(new Messaging.MessageFormatter().format("stats.not-ready"));
+                return;
+            }
 
             if (SkyWarsReloaded.getCfg().economyEnabled()) {
                 if (level < option.getLevel() && !player.hasPermission(option.getPermission())) {
@@ -147,27 +150,13 @@ public class OptionSelectionMenu {
                 boolean result = VaultUtils.get().payCost(player, option.getCost());
                 if (!result) {
                     return;
-                } else {
-                    PlayerStat ps = PlayerStat.getPlayerStats(player);
-                    if (ps != null) {
-                        ps.addPerm(option.getPermission(), true);
-                        player.sendMessage(option.getPurchaseMessage());
-                    }
                 }
+                ps.addPerm(option.getPermission(), true);
+                player.sendMessage(option.getPurchaseMessage());
             }
 
-            PlayerStat ps = PlayerStat.getPlayerStats(player);
             option.setEffect(ps);
-            if (SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
-                DataStorage.get().saveStats(ps);
-            } else {
-                new BukkitRunnable() {
-                    @Override
-                    public void run() {
-                        DataStorage.get().saveStats(ps);
-                    }
-                }.runTaskAsynchronously(SkyWarsReloaded.get());
-            }
+            DataStorage.get().saveStats(ps);
             Util.get().playSound(player, player.getLocation(), SkyWarsReloaded.getCfg().getConfirmeSelctionSound(), 1, 1);
             player.sendMessage(option.getUseMessage());
             new OptionsSelectionMenu(player);

@@ -329,7 +329,7 @@ public class Config {
 
 			usePlayerNames = SkyWarsReloaded.get().getConfig().getBoolean("teams.usePlayerNames");
 			usePlayerGlassColors = SkyWarsReloaded.get().getConfig().getBoolean("teams.usePlayerGlassColors");
-			teamMaterial= SkyWarsReloaded.get().getConfig().getString("teams.teamCageMaterial");
+			teamMaterial = SkyWarsReloaded.get().getConfig().getString("teams.teamCageMaterial", "STAINED_GLASS");
 			if (teamMaterial == null || (!teamMaterial.equalsIgnoreCase("wool") && !teamMaterial.equalsIgnoreCase("stained_glass") && !teamMaterial.equalsIgnoreCase("banner"))) {
 				teamMaterial = "STAINED_GLASS";
 			}
@@ -471,23 +471,17 @@ public class Config {
 	}
 	
 	private void addMaterial(String key, String mat, String def) {
-		int data = -1;
-		String matWithData = "";
-		String[] matParts = mat.split(":");
-		if (matParts.length == 2) {
-			matWithData = matParts[0];
-			data = Integer.valueOf(matParts[1]);
-		}	
-		Material material;
-		if (data != -1) {
-			material = Material.matchMaterial(matWithData);
-		} else {
-			material = Material.matchMaterial(mat);
+		String[] parts = mat == null ? new String[0] : mat.split(":", -1);
+		Material material = parts.length > 0 ? Material.matchMaterial(parts[0]) : null;
+		if (material == null || parts.length > 2 || (parts.length == 2 && !Util.get().isInteger(parts[1]))) {
+			materials.put(key, def);
+			return;
 		}
-		if (material == null) {
+		int data = parts.length == 2 ? Integer.parseInt(parts[1]) : -1;
+		if (data < -1 || data > Byte.MAX_VALUE) {
 			materials.put(key, def);
 		} else {
-			materials.put(key, mat);
+			materials.put(key, data < 0 ? material.name() : material.name() + ":" + data);
 		}
 	}
 
@@ -851,7 +845,8 @@ public class Config {
 	}
 	
 	public Material getRandMat() {
-		return Material.valueOf(randMat);
+		Material material = randMat == null ? null : Material.matchMaterial(randMat);
+		return material == null ? Material.NETHER_STAR : material;
 	}
 	
 	public int getNoKitPos() {
@@ -859,7 +854,8 @@ public class Config {
 	}
 	
 	public Material getNoKitMat() {
-		return Material.valueOf(noKitMat);
+		Material material = noKitMat == null ? null : Material.matchMaterial(noKitMat);
+		return material == null ? Material.GLASS : material;
 	}
 	
 	public boolean promptForResource() {

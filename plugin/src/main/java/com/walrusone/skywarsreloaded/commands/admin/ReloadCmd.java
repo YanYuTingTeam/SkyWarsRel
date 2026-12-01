@@ -16,8 +16,7 @@ public class ReloadCmd extends BaseCmd {
 
 	@Override
 	public boolean run() {
-        SkyWarsReloaded.get().onDisable();
-        SkyWarsReloaded.get().load();
+        SkyWarsReloaded.get().reload();
         sender.sendMessage(new Messaging.MessageFormatter().format("command.reload"));
 		return true;
 	}

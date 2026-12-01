@@ -12,7 +12,6 @@ import com.walrusone.skywarsreloaded.managers.PlayerStat;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.Listener;
-import org.bukkit.scheduler.BukkitRunnable;
 
 public class PlayerQuitListener implements Listener
 {
@@ -22,58 +21,19 @@ public class PlayerQuitListener implements Listener
 		PlayerStat.clearScoreboard(a1.getPlayer());
 		SkyWarsReloaded.getIC().destroyNow(a1.getPlayer());
 
-		final String id = a1.getPlayer().getUniqueId().toString();
 		Party party = Party.getParty(a1.getPlayer());
 		if (party != null) {
 			party.removeMember(a1.getPlayer());
 		}
 		final GameMap gameMap = MatchManager.get().getPlayerMap(a1.getPlayer());
-		if (gameMap == null) {
-			final PlayerStat statNoGame = PlayerStat.getPlayerStats(id);
-			if (statNoGame != null) {
-				if (SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
-					DataStorage.get().saveStats(statNoGame);
-				} else {
-					new BukkitRunnable() {
-						@Override
-						public void run() {
-							DataStorage.get().saveStats(statNoGame);
-						}
-					}.runTaskAsynchronously(SkyWarsReloaded.get());
-				}
-			}
-			new BukkitRunnable() {
-				@Override
-				public void run() {
-					PlayerStat.removePlayer(id);
-				}
-			}.runTaskLater(SkyWarsReloaded.get(), 5);
-			return;
+		if (gameMap != null) {
+			MatchManager.get().playerLeave(a1.getPlayer(), DamageCause.CUSTOM, true, true, true, true);
 		}
-
-		final PlayerStat statBeforeLeave = PlayerStat.getPlayerStats(id);
-		if (statBeforeLeave != null) {
-			if (SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
-				DataStorage.get().saveStats(statBeforeLeave);
-			} else {
-				new BukkitRunnable() {
-					@Override
-					public void run() {
-						DataStorage.get().saveStats(statBeforeLeave);
-					}
-				}.runTaskAsynchronously(SkyWarsReloaded.get());
-			}
-		}
-
-		MatchManager.get().playerLeave(a1.getPlayer(), DamageCause.CUSTOM, true, true, true);
-
-		if (PlayerStat.getPlayerStats(id) != null) {
-			new BukkitRunnable() {
-				@Override
-				public void run() {
-					PlayerStat.removePlayer(id);
-				}
-			}.runTaskLater(SkyWarsReloaded.get(), 20);
+		MatchManager.get().onArenaDisconnect(a1.getPlayer());
+		PlayerStat stat = PlayerStat.getPlayerStats(a1.getPlayer());
+		if (stat != null) {
+			DataStorage.get().saveStats(stat);
+			stat.endSession(a1.getPlayer(), gameMap == null ? 5L : 20L);
 		}
 	}
 }

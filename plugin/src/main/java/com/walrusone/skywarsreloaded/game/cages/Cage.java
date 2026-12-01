@@ -55,8 +55,11 @@ public abstract class Cage {
 
 	public boolean setGlassColor(GameMap gMap, TeamCard tCard) {
 		if (gMap.getMatchState() == MatchState.WAITINGSTART) {			
-			if (tCard != null) {
+			if (tCard != null && tCard.getSpawn() != null) {
 				World world = gMap.getCurrentWorld();
+				if (world == null) {
+					return false;
+				}
 	            int x = tCard.getSpawn().getX();
 	            int y = tCard.getSpawn().getY();
 	            int z = tCard.getSpawn().getZ();
@@ -72,7 +75,10 @@ public abstract class Cage {
                         if (player != null) {
                             PlayerStat pStat = PlayerStat.getPlayerStats(player);
                             if (pStat != null) {
-                                String col = "none";
+                                String col = pStat.getGlassColor();
+                                if (col == null || col.isEmpty()) {
+                                    col = "none";
+                                }
                                 byte cByte = Util.get().getByteFromColor(col);
                                 GlassColorOption color = (GlassColorOption) GlassColorOption.getPlayerOptionByKey(col);
                                 if (color != null) {
@@ -89,6 +95,9 @@ public abstract class Cage {
                     }
                 }
 
+                if (colors.isEmpty()) {
+                    colors.add(new MaterialWithByte(Material.GLASS, (byte) -1));
+                }
                 for (CoordLoc loc: bottomCoordOffsets) {
 				    setBlockColor(loc, x, y, z, world, colors.get(rand.nextInt(colors.size())));
                 }

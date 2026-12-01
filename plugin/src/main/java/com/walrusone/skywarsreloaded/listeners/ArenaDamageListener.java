@@ -20,35 +20,41 @@ import com.walrusone.skywarsreloaded.managers.MatchManager;
 
 public class ArenaDamageListener implements Listener {
 	
-	@EventHandler(priority = EventPriority.HIGHEST)
+	@EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
 	public void playerDamagedByAlly(EntityDamageByEntityEvent event) {
-		Player target;
+		if (!(event.getEntity() instanceof Player)) {
+			return;
+		}
+		Player target = (Player) event.getEntity();
+		GameMap gameMap = MatchManager.get().getPlayerMap(target);
+		if (gameMap == null || gameMap.getCurrentWorld() != target.getWorld()) {
+			return;
+		}
+		if (gameMap.getMatchState() != MatchState.PLAYING || gameMap.getSpectators().contains(target.getUniqueId())) {
+			event.setCancelled(true);
+			return;
+		}
+
 		Entity damager = event.getDamager();
-		if (event.getEntity() instanceof Player) {
-			target = (Player) event.getEntity();
-			GameMap gameMap = MatchManager.get().getPlayerMap(target);
-			if (gameMap != null) {
-				if (gameMap.getMatchState() == MatchState.ENDING || gameMap.getMatchState() == MatchState.WAITINGSTART) {
-					event.setCancelled(true);
-					return;
-				}
-				if (!gameMap.getSpectators().contains(target.getUniqueId())) {
-					event.setCancelled(false);
-					if (gameMap.getProjectilesOnly()) {
-						if (damager instanceof Projectile) {
-							doProjectile(gameMap, damager, event, target);
-						} else if (damager instanceof Player) {
-							event.setCancelled(true);
-						}
-					} else {
-						if (damager instanceof Projectile) {
-							doProjectile(gameMap, damager, event, target);
-						} else if (damager instanceof Player) {
-							doPVP(damager, target, event, gameMap);
-						}
-					}
-				}
-			}
+		Player attacker = null;
+		if (damager instanceof Player) {
+			attacker = (Player) damager;
+		} else if (damager instanceof Projectile && ((Projectile) damager).getShooter() instanceof Player) {
+			attacker = (Player) ((Projectile) damager).getShooter();
+		}
+		if (attacker != null && (attacker.getWorld() != target.getWorld()
+				|| gameMap.getPlayerCard(attacker) == null || MatchManager.get().isSpectating(attacker)
+				|| (damager instanceof Player && (gameMap.getProjectilesOnly()
+						|| gameMap.mapContainsDead(attacker.getUniqueId())))
+				|| (attacker != target && !gameMap.allowFriendlyFire()
+						&& gameMap.getTeamCard(attacker) == gameMap.getTeamCard(target)))) {
+			event.setCancelled(true);
+			return;
+		}
+		if (damager instanceof Projectile) {
+			doProjectile(gameMap, damager, event, target);
+		} else if (damager instanceof Player) {
+			doPVP(damager, target, event, gameMap);
 		}
 	}
 
@@ -133,7 +139,7 @@ public class ArenaDamageListener implements Listener {
 		if (event.getEntity() instanceof Player) {
 			Player player = (Player) event.getEntity();
 			GameMap gameMap = MatchManager.get().getPlayerMap(player);
-			if (gameMap != null) {
+			if (gameMap != null && gameMap.getCurrentWorld() == player.getWorld()) {
 				if (gameMap.getMatchState() == MatchState.ENDING || gameMap.getMatchState() == MatchState.WAITINGSTART) {
 					event.setCancelled(true);
 					return;

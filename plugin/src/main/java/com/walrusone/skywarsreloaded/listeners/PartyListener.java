@@ -5,19 +5,17 @@ import com.walrusone.skywarsreloaded.enums.MatchState;
 import com.walrusone.skywarsreloaded.game.GameMap;
 import com.walrusone.skywarsreloaded.game.TeamCard;
 import com.walrusone.skywarsreloaded.managers.MatchManager;
+import com.walrusone.skywarsreloaded.managers.PlayerStat;
 import com.walrusone.skywarsreloaded.utilities.PatrolUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.plugin.Plugin;
-import org.bukkit.scheduler.BukkitRunnable;
 
 import org.bukkit.event.Event;
 import org.bukkit.event.EventPriority;
 import org.bukkit.plugin.EventExecutor;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -29,7 +27,6 @@ public class PartyListener implements Listener {
     private Method isLeaderMethod;
     private Method getMembersMethod;
     private Method getLeaderMethod;
-    private Method getAllMembersMethod;
     private boolean initialized = false;
 
     public boolean init() {
@@ -50,7 +47,6 @@ public class PartyListener implements Listener {
             isLeaderMethod = partyInfoClass.getMethod("isLeader", UUID.class);
             getMembersMethod = partyInfoClass.getMethod("getMembers");
             getLeaderMethod = partyInfoClass.getMethod("getLeader");
-            getAllMembersMethod = partyInfoClass.getMethod("getAllMembers");
 
             Class<?> partyLoadedEventClass = Class.forName("cn.linmoyu.partyapi.event.PartyLoadedEvent");
             EventExecutor executor = (listener, event) -> handlePartyLoadedEvent(event);
@@ -78,23 +74,13 @@ public class PartyListener implements Listener {
             Object partyInfo = getPartyInfoMethod.invoke(event);
 
             UUID leaderId = (UUID) getLeaderMethod.invoke(partyInfo);
-            Player leader = Bukkit.getPlayer(leaderId);
-
-            if (leader == null || !leader.isOnline()) return;
-
-            GameMap gameMap = MatchManager.get().getPlayerMap(leader);
-            if (gameMap == null) return;
-            if (gameMap.getMatchState() != MatchState.WAITINGSTART) return;
-
-            final Object fiPartyInfo = partyInfo;
-            final GameMap fiGameMap = gameMap;
-            final Player fiLeader = leader;
-            new BukkitRunnable() {
-                @Override
-                public void run() {
-                    assignAndTransferMembers(fiLeader, fiGameMap, fiPartyInfo);
+            Bukkit.getScheduler().runTaskLater(SkyWarsReloaded.get(), () -> {
+                Player leader = Bukkit.getPlayer(leaderId);
+                GameMap arena = MatchManager.get().getPlayerMap(leader);
+                if (arena != null) {
+                    assignAndTransferMembers(leader, arena);
                 }
-            }.runTaskLater(SkyWarsReloaded.get(), 2L);
+            }, 2L);
 
         } catch (Exception e) {
             SkyWarsReloaded.get().getLogger().warning("Error in onPartyLoaded: " + e.getMessage());
@@ -116,15 +102,12 @@ public class PartyListener implements Listener {
             Boolean isLeader = (Boolean) isLeaderMethod.invoke(partyInfo, joinerId);
             if (isLeader == null || !isLeader) return;
 
-            final Object fiPartyInfo = partyInfo;
-            final GameMap fiGameMap = gameMap;
-            final Player fiJoiner = joiner;
-            new BukkitRunnable() {
-                @Override
-                public void run() {
-                    assignAndTransferMembers(fiJoiner, fiGameMap, fiPartyInfo);
+            long round = gameMap.getRound();
+            Bukkit.getScheduler().runTaskLater(SkyWarsReloaded.get(), () -> {
+                if (gameMap.getRound() == round) {
+                    assignAndTransferMembers(joiner, gameMap);
                 }
-            }.runTaskLater(SkyWarsReloaded.get(), 5L);
+            }, 5L);
 
         } catch (Exception e) {
             SkyWarsReloaded.get().getLogger().warning("Error in onPlayerJoinGame: " + e.getMessage());
@@ -135,48 +118,48 @@ public class PartyListener implements Listener {
      * 将队伍成员分配到队长所在的游戏和队伍
      */
     @SuppressWarnings("unchecked")
-    private void assignAndTransferMembers(Player leader, GameMap gameMap, Object partyInfo) {
+    private void assignAndTransferMembers(Player leader, GameMap gameMap) {
         try {
+            MatchManager matches = MatchManager.get();
+            UUID leaderId = leader.getUniqueId();
+            if (!leader.isOnline() || Bukkit.getPlayer(leaderId) != leader || matches.getPlayerMap(leader) != gameMap
+                    || PatrolUtils.isPatrolling(leader) || !gameMap.canAddPlayer()) {
+                return;
+            }
+            Object partyInfo = getPartyMethod.invoke(partyManager, leaderId);
+            if (partyInfo == null || !Boolean.TRUE.equals(isLeaderMethod.invoke(partyInfo, leaderId))) {
+                return;
+            }
             List<UUID> members = (List<UUID>) getMembersMethod.invoke(partyInfo);
             if (members == null || members.isEmpty()) return;
 
-            UUID leaderId = (UUID) getLeaderMethod.invoke(partyInfo);
             TeamCard leaderTeam = gameMap.getTeamCard(leader);
-
             for (UUID memberId : members) {
-                if (memberId.equals(leaderId)) continue;
-
+                if (!gameMap.canAddPlayer()) break;
+                if (leaderId.equals(memberId)) continue;
                 Player member = Bukkit.getPlayer(memberId);
-                if (member == null || !member.isOnline()) continue;
+                PlayerStat stats = PlayerStat.getPlayerStats(memberId);
+                if (member == null || !member.isOnline() || member.isDead() || stats == null || !stats.isInitialized()) continue;
 
                 if (PatrolUtils.isPatrolling(member)) {
                     SkyWarsReloaded.get().getLogger().info("PartyListener > 队员处于巡查模式, 跳过加入: " + member.getName());
                     continue;
                 }
 
-                GameMap memberCurrentGame = MatchManager.get().getPlayerMap(member);
-                if (memberCurrentGame != null) {
-                    if (memberCurrentGame == gameMap) continue; // 已经在同一个游戏中
-                    MatchManager.get().playerLeave(member, null, true, false, false);
+                GameMap memberArena = matches.getPlayerMap(member);
+                if (memberArena != null) {
+                    if (memberArena == gameMap || memberArena.getMatchState() != MatchState.WAITINGSTART) continue;
+                    matches.playerLeave(member, null, true, false, false, true);
+                }
+                if (matches.isSpectating(member)) {
+                    matches.removeSpectator(member, true);
                 }
 
-                if (MatchManager.get().isSpectating(member)) {
-                    MatchManager.get().removeSpectator(member);
-                }
-
-                if (gameMap.canAddPlayer()) {
-                    TeamCard targetTeam = null;
-                    if (leaderTeam != null && leaderTeam.getFullCount() > 0) {
-                        targetTeam = leaderTeam;
-                    }
-                    boolean joined = gameMap.addPlayers(targetTeam, member);
-                    if (joined) {
-                        SkyWarsReloaded.get().getLogger().info("PartyListener > 队员 " + member.getName() + " 已加入游戏: " + gameMap.getName());
-                    } else {
-                        SkyWarsReloaded.get().getLogger().info("PartyListener > 队员 " + member.getName() + " 加入游戏失败");
-                    }
+                TeamCard targetTeam = leaderTeam != null && leaderTeam.getFullCount() > 0 ? leaderTeam : null;
+                if (gameMap.addPlayers(targetTeam, member)) {
+                    SkyWarsReloaded.get().getLogger().info("PartyListener > 队员 " + member.getName() + " 已加入游戏: " + gameMap.getName());
                 } else {
-                    SkyWarsReloaded.get().getLogger().info("PartyListener > 游戏已满，无法加入: " + gameMap.getName());
+                    SkyWarsReloaded.get().getLogger().info("PartyListener > 队员 " + member.getName() + " 加入游戏失败");
                 }
             }
         } catch (Exception e) {

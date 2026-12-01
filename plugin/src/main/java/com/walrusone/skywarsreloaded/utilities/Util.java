@@ -197,7 +197,7 @@ public class Util {
         
                 PlayerStat ps = PlayerStat.getPlayerStats(player);
                 if (ps == null) {
-                        PlayerStat.getPlayers().add(new PlayerStat(player));
+                        PlayerStat.startSession(player);
                         return true;
                 } else return !ps.isInitialized();
     }

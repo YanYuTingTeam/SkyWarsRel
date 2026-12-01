@@ -182,10 +182,8 @@ public class ArenaMenu {
 			if(player.hasPermission("sw.map.arenas")) {
 				if(event.getClick().equals(ClickType.SHIFT_LEFT) && event.getSlot() == 0) {
 					if (gMap.isRegistered()) {
-						gMap.setRegistered(false);
 						gMap.unregister(true);
 					} else {
-						gMap.setRegistered(true);
 						gMap.registerMap();
 					}
 					gMap.update();

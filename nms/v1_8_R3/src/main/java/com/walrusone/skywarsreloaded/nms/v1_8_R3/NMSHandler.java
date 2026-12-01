@@ -18,7 +18,6 @@ import org.bukkit.block.Block;
 import org.bukkit.block.Skull;
 import org.bukkit.craftbukkit.v1_8_R3.entity.CraftFallingSand;
 import org.bukkit.craftbukkit.v1_8_R3.CraftChunk;
-import org.bukkit.craftbukkit.v1_8_R3.CraftServer;
 import org.bukkit.craftbukkit.v1_8_R3.CraftWorld;
 import org.bukkit.craftbukkit.v1_8_R3.entity.CraftPlayer;
 import org.bukkit.craftbukkit.v1_8_R3.inventory.CraftItemStack;
@@ -41,7 +40,13 @@ import org.bukkit.util.BlockIterator;
 public class NMSHandler implements NMS {
 	
 	public void respawnPlayer(Player player) {
-		((CraftServer)Bukkit.getServer()).getHandle().moveToWorld(((CraftPlayer)player).getHandle(), 0, false);
+		if (Bukkit.getPlayer(player.getUniqueId()) != player) {
+			return;
+		}
+		PlayerConnection connection = ((CraftPlayer) player).getHandle().playerConnection;
+		if (connection != null && !connection.isDisconnected()) {
+			player.spigot().respawn();
+		}
 	}
 	
 	public void updateChunks(World world, List<Chunk> chunks) {

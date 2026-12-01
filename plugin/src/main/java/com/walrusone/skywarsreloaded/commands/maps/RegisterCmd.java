@@ -19,7 +19,6 @@ public class RegisterCmd extends BaseCmd {
 			String worldName = args[1];
 			GameMap gMap = GameMap.getMap(worldName);
 			if (gMap != null) {
-				gMap.setRegistered(true);
 				boolean registered = gMap.registerMap();
 				if (registered) {
 					sender.sendMessage(new Messaging.MessageFormatter().setVariable("mapname", gMap.getDisplayName()).format("maps.registered"));

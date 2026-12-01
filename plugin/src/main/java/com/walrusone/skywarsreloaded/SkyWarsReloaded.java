@@ -8,16 +8,14 @@ import java.io.File;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import com.walrusone.skywarsreloaded.listeners.*;
 import com.walrusone.skywarsreloaded.menus.*;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.plugin.RegisteredServiceProvider;
+import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.plugin.messaging.PluginMessageListener;
 import org.bukkit.scheduler.BukkitRunnable;
@@ -73,7 +71,8 @@ public class SkyWarsReloaded extends JavaPlugin implements PluginMessageListener
 	private String servername;
 	private NMS nmsHandler;
 	private HologramsUtil hu;
-	private boolean loaded;
+	private volatile boolean loaded;
+	private int databaseLoadRevision;
 	private BukkitTask specObserver;
 	private PartyListener partyListener;
 
@@ -227,59 +226,52 @@ public class SkyWarsReloaded extends JavaPlugin implements PluginMessageListener
 	}
 
 	public void onDisable() {
+        unload(true);
+    }
+
+    public void reload() {
+        unload(false);
+        load();
+    }
+
+    private void unload(boolean stopping) {
 		loaded = false;
+        databaseLoadRevision++;
         this.getServer().getScheduler().cancelTasks(this);
         for (final GameMap gameMap : GameMap.getMaps()) {
-        	if (gameMap.isEditing()) {
-        		gameMap.saveMap(null);
-        	}
-        	for (final UUID uuid: gameMap.getSpectators()) {
-        		final Player player = getServer().getPlayer(uuid);
-        		if (player != null) {
-        			MatchManager.get().removeSpectator(player);
-        		}
-        	}
-            for (final Player player : gameMap.getAlivePlayers()) {
-            	if (player != null) {
-                    MatchManager.get().playerLeave(player, DamageCause.CUSTOM, true, false, true);
-            	}
-            }
-            getWM().deleteWorld(gameMap.getName());
-        }
-        for (final PlayerData playerData : PlayerData.getPlayerData()) {
-            playerData.restore(false);
-        }
-        PlayerData.getPlayerData().clear();
-        final ArrayList<PlayerStat> snapshot = new ArrayList<>(PlayerStat.getPlayers());
-        boolean statsWriterIdle = true;
-        if (getConfig().getBoolean("sqldatabase.enabled")) {
-            for (final PlayerStat playerStat : snapshot) {
-                DataStorage.get().saveStats(playerStat);
-            }
-            boolean statsFlushed = DataStorage.get().flushQueueAndWait(10, TimeUnit.SECONDS);
-            boolean writerIdle = DataStorage.get().awaitWriterIdle(10, TimeUnit.SECONDS);
-            statsWriterIdle = writerIdle;
-            if (!statsFlushed || !writerIdle) {
-                DataStorage.get().persistPendingWrites();
-            }
-        } else {
-            final CountDownLatch latch = new CountDownLatch(1);
-            new BukkitRunnable() {
-                public void run() {
-                    try {
-                        for (final PlayerStat fData : snapshot) {
-                            DataStorage.get().saveStats(fData);
-                        }
-                    } finally {
-                        latch.countDown();
-                    }
+            if (gameMap.isEditing()) {
+                gameMap.saveMap(null);
+                if (gameMap.isEditing()) {
+                    continue;
                 }
-            }.runTaskAsynchronously(this);
-            try {
-                latch.await(5, TimeUnit.SECONDS);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
+            	}
+            gameMap.stopGameInProgress();
+        }
+        for (final PlayerData playerData : new ArrayList<>(PlayerData.getPlayerData())) {
+            Player player = playerData.getPlayer();
+            if (player != null && (player.isDead() || player.getHealth() <= 0)) {
+                playerData.setRestoreOnRespawn(true);
+                continue;
             }
+            if (player != null) {
+                playerData.restore(false, true);
+            } else if (playerData.isRestoreOnRespawn()) {
+                continue;
+            }
+            PlayerData.getPlayerData().remove(playerData);
+        }
+        DataStorage storage = DataStorage.get();
+        storage.invalidateScheduledLoads();
+        for (final PlayerStat playerStat : PlayerStat.getPlayers()) {
+            storage.saveStats(playerStat);
+        }
+        boolean statsFlushed = storage.flushQueueAndWait(10, TimeUnit.SECONDS);
+        boolean statsWriterIdle = storage.awaitWriterIdle(10, TimeUnit.SECONDS);
+        if (getConfig().getBoolean("sqldatabase.enabled") && (!statsFlushed || !statsWriterIdle)) {
+            storage.persistPendingWrites();
+        }
+        if (stopping) {
+            storage.stopWriter();
         }
         if (db != null) {
             if (statsWriterIdle) {
@@ -301,11 +293,14 @@ public class SkyWarsReloaded extends JavaPlugin implements PluginMessageListener
         im = new ItemsManager();
         pom = new PlayerOptionsManager();
         GameKit.loadkits();
+        if (!getIC().has("arenasmenu")) {
+            new ArenasMenu();
+        }
         GameMap.loadMaps();
         
         boolean sqlEnabled = getConfig().getBoolean("sqldatabase.enabled");
         if (sqlEnabled) {
-        	getFWDatabase();
+            connectDatabase(++databaseLoadRevision);
         }
         useable.clear();
         
@@ -317,15 +312,15 @@ public class SkyWarsReloaded extends JavaPlugin implements PluginMessageListener
         
         new BukkitRunnable() {
             public void run() {
-                for (final Player v : getServer().getOnlinePlayers()) {
-                    if (PlayerStat.getPlayerStats(v.getUniqueId().toString()) == null) {
-                        PlayerStat.getPlayers().add(new PlayerStat(v));
-                    }
+                for (Player player : getServer().getOnlinePlayers()) {
+                    PlayerStat.startSession(player);
                 }
+                DataStorage.get().flushQueue();
+                DataStorage.get().loadUninitializedStats();
                 leaderboard = null;
                 leaderboard = new Leaderboard();
             }
-        }.runTaskAsynchronously(this);
+        }.runTask(this);
         
         if (SkyWarsReloaded.getCfg().economyEnabled()) {
     		if (Bukkit.getServer().getPluginManager().getPlugin("Vault") == null) {
@@ -395,47 +390,57 @@ public class SkyWarsReloaded extends JavaPlugin implements PluginMessageListener
     	return db;
     }
            
-	    private void getFWDatabase() {
-	    	new BukkitRunnable() {
-	            public void run() {
-	            	Database oldDb = db;
-	            	db = null;
-	                Database newDb;
-	                try {
-	                	newDb = new Database();
-	                } catch (ClassNotFoundException | SQLException e) {
-	                    e.printStackTrace();
-	                    getLogger().warning("MySQL init failed, driver com.mysql.cj.jdbc.Driver host " + getConfig().getString("sqldatabase.hostname") + ":" + getConfig().getInt("sqldatabase.port") + " reason " + e.toString() + ", db is null, upstream will fail silently");
-	                    if (oldDb != null) {
-	                        oldDb.close();
-	                    }
-	                    return;
-	                }
-	                try {
-	                    newDb.createTables();
-	                } catch (IOException | SQLException e) {
-	                    e.printStackTrace();
-	                    getLogger().warning("MySQL init failed, driver com.mysql.cj.jdbc.Driver host " + getConfig().getString("sqldatabase.hostname") + ":" + getConfig().getInt("sqldatabase.port") + " reason " + e.toString() + ", db is null, upstream will fail silently");
-	                    newDb.close();
-	                    if (oldDb != null) {
-	                        oldDb.close();
-	                    }
-	                    return;
-	                }
-	                if (oldDb != null) {
-	                    oldDb.close();
-	                }
-	                new BukkitRunnable() {
-	                    public void run() {
-	                        db = newDb;
-	                        getLogger().info("Database connected");
-                        DataStorage.get().flushQueue();
-                        DataStorage.get().loadUninitializedStats();
-	                    }
-	                }.runTask(SkyWarsReloaded.get());
-	            }
-	        }.runTaskAsynchronously(this);
-	    }
+
+    private void connectDatabase(int revision) {
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            Database connecting = null;
+            try {
+                connecting = new Database();
+                connecting.createTables();
+            } catch (ClassNotFoundException | IOException | SQLException | RuntimeException exception) {
+                if (connecting != null) {
+                    connecting.close();
+                }
+                getLogger().warning("MySQL initialization failed: " + exception.getMessage());
+                retryDatabaseConnection(revision);
+                return;
+            }
+            final Database connected = connecting;
+            try {
+                Bukkit.getScheduler().runTask(this, () -> {
+                    if (revision != databaseLoadRevision || !getConfig().getBoolean("sqldatabase.enabled")) {
+                        connected.close();
+                        return;
+                    }
+                    Database previous = db;
+                    db = connected;
+                    if (previous != null) {
+                        previous.close();
+                    }
+                    getLogger().info("Database connected");
+                    DataStorage.get().flushQueue();
+                    DataStorage.get().loadUninitializedStats();
+                });
+            } catch (IllegalPluginAccessException exception) {
+                connected.close();
+            }
+        });
+    }
+
+    private void retryDatabaseConnection(int revision) {
+        if (!isEnabled()) {
+            return;
+        }
+        try {
+            Bukkit.getScheduler().runTaskLater(this, () -> {
+                if (revision == databaseLoadRevision && getConfig().getBoolean("sqldatabase.enabled")) {
+                    connectDatabase(revision);
+                }
+            }, 200L);
+        } catch (IllegalPluginAccessException ignored) {
+            // The plugin began shutting down during the connection attempt.
+        }
+    }
 
 	public static ChestManager getCM() {
 		return instance.cm;

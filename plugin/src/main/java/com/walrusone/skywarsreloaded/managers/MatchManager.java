@@ -1,12 +1,17 @@
 package com.walrusone.skywarsreloaded.managers;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 
 import com.walrusone.skywarsreloaded.enums.GameType;
 import com.walrusone.skywarsreloaded.enums.ScoreVar;
+import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -26,7 +31,6 @@ import com.walrusone.skywarsreloaded.menus.gameoptions.objects.GameKit;
 import com.walrusone.skywarsreloaded.menus.playeroptions.KillSoundOption;
 import com.walrusone.skywarsreloaded.menus.playeroptions.ParticleEffectOption;
 import com.walrusone.skywarsreloaded.menus.playeroptions.WinSoundOption;
-import com.walrusone.skywarsreloaded.menus.playeroptions.objects.ParticleEffect;
 import com.walrusone.skywarsreloaded.SkyWarsReloaded;
 import com.walrusone.skywarsreloaded.database.DataStorage;
 import com.walrusone.skywarsreloaded.enums.MatchState;
@@ -37,6 +41,7 @@ import com.walrusone.skywarsreloaded.game.TeamCard;
 import com.walrusone.skywarsreloaded.utilities.Messaging;
 import com.walrusone.skywarsreloaded.utilities.Party;
 import com.walrusone.skywarsreloaded.utilities.PatrolUtils;
+import com.walrusone.skywarsreloaded.utilities.Tagged;
 import com.walrusone.skywarsreloaded.utilities.Util;
 import com.walrusone.skywarsreloaded.utilities.VaultUtils;
 
@@ -47,6 +52,7 @@ public class MatchManager
     private int gameTime;
     private String debugName;
     private boolean debug;
+    private final Map<GameMap, EliminationBatch> pendingEliminations = new HashMap<>();
     
     public static MatchManager get() {
         if (MatchManager.instance == null) {
@@ -161,127 +167,99 @@ public class MatchManager
         }
     }
            
-    public void teleportToArena(final GameMap gameMap, PlayerCard pCard) {
-                if (pCard.getPlayer() != null && pCard.getTeamCard().getSpawn() != null && gameMap.getMatchState().equals(MatchState.WAITINGSTART) && gameMap.isMapReady()) {
-                Player player = pCard.getPlayer();
-                PlayerData existingPd = PlayerData.getPlayerData(player.getUniqueId());
-                if (existingPd == null) {
-                        PlayerData.getPlayerData().add(new PlayerData(player));
-                }
-                CoordLoc spawn = pCard.getTeamCard().getSpawn();
-                if (debug) {            
-                Util.get().logToFile(debugName + ChatColor.YELLOW + "Teleporting " + player.getName() + " to Skywars on map" + gameMap.getName());
+    public void teleportToArena(GameMap gameMap, PlayerCard card) {
+        if (card == null || card.getUUID() == null || card.getTeamCard().getGameMap() != gameMap) {
+            return;
+        }
+        UUID uuid = card.getUUID();
+        Player player = card.getPlayer();
+        CoordLoc spawn = card.getTeamCard().getSpawn();
+        World world = gameMap.getCurrentWorld();
+        if (player == null || !player.isOnline() || PatrolUtils.isPatrolling(player)
+                || isInOtherGame(player, gameMap) || gameMap.getMatchState() != MatchState.WAITINGSTART
+                || !gameMap.isMapReady() || world == null || spawn == null) {
+            gameMap.removePlayer(uuid);
+            return;
+        }
+
+        PlayerData captured = PlayerData.getPlayerData(uuid);
+        if (captured != null && captured.getPlayer() != player) {
+            PlayerData.getPlayerData().remove(captured);
+            captured = null;
+        }
+        if (captured == null) {
+            captured = new PlayerData(player);
+            PlayerData.getPlayerData().add(captured);
+        }
+        long round = gameMap.getRound();
+        Location destination = new Location(world, spawn.getX() + 0.5, spawn.getY() + 2, spawn.getZ() + 0.5);
+        if (!player.teleport(destination, TeleportCause.END_PORTAL) || player.getWorld() != world) {
+            if (gameMap.getRound() == round && gameMap.getPlayerCard(player) == card) {
+                gameMap.removePlayer(uuid);
             }
-            World world = gameMap.getCurrentWorld();
-                Location newSpawn = new Location(world, spawn.getX() + 0.5, spawn.getY() + 2, spawn.getZ() + 0.5);
-                if (!world.isChunkLoaded(world.getChunkAt(newSpawn))) {
-                        world.loadChunk(world.getChunkAt(newSpawn));
-                }
-                player.setGameMode(GameMode.ADVENTURE);
-            boolean patrolling = PatrolUtils.isPatrolling(player);
-            if (!patrolling) {
-                player.setAllowFlight(true);
-                player.setFlying(true);
+            PlayerData.getPlayerData().remove(captured);
+            return;
+        }
+        if (!isCurrentJoin(player, gameMap, card, captured, round)) {
+            return;
+        }
+
+        player.setGameMode(GameMode.ADVENTURE);
+        player.setAllowFlight(true);
+        player.setFlying(true);
+        preparePlayer(player, gameMap);
+        final PlayerData joinData = captured;
+        Bukkit.getScheduler().runTaskLater(SkyWarsReloaded.get(), () -> {
+            if (isCurrentJoin(player, gameMap, card, joinData, round)) {
+                player.setFlying(false);
+                player.setAllowFlight(false);
             }
-            player.teleport(newSpawn, TeleportCause.END_PORTAL);
-                        new BukkitRunnable() {
-                                @Override
-                                public void run() {
-                                        if (gameMap.getMatchState() != MatchState.WAITINGSTART) {
-                                                return;
-                                        }
-                                        preparePlayer(player, gameMap);
-                                }
-                        }.runTaskLater(SkyWarsReloaded.get(), 5);
-                        if (!patrolling) {
-                        new BukkitRunnable() {
-                                @Override
-                                public void run() {
-                                        player.setFlying(false);
-                                        player.setAllowFlight(false);
-                                }
-                        }.runTaskLater(SkyWarsReloaded.get(), 20);
-                        }
-                        PlayerStat ps = PlayerStat.getPlayerStats(player.getUniqueId());
-                        if (ps != null) {
-                                String key = ps.getParticleEffect();
-                                ParticleEffectOption effect = (ParticleEffectOption) ParticleEffectOption.getPlayerOptionByKey(key);
-                                if (effect != null) {
-                                        List<ParticleEffect> effects = effect.getEffects();
-                                        SkyWarsReloaded.getOM().addPlayer(player.getUniqueId(), effects);
-                                }
-                        }
-            Util.get().clear(player);
-            if (SkyWarsReloaded.getCfg().titlesEnabled()) {
-                for (final Player p : gameMap.getAlivePlayers()) {
-                        if (!p.equals(player)) {
-                        Util.get().sendTitle(p, 2, 20, 2, "", 
-                                        new Messaging.MessageFormatter().setVariable("player", player.getDisplayName())
-                                                                                .setVariable("players", "" + gameMap.getPlayerCount())
-                                                                                .setVariable("maxplayers", "" + gameMap.getMaxPlayers()).format("game.waitstart-joined-the-game"));
-                                }
+        }, 20L);
+
+        PlayerStat stats = PlayerStat.getPlayerStats(uuid);
+        if (stats != null) {
+            ParticleEffectOption effect = (ParticleEffectOption) ParticleEffectOption.getPlayerOptionByKey(stats.getParticleEffect());
+            if (effect != null) {
+                SkyWarsReloaded.getOM().addPlayer(uuid, effect.getEffects());
+            }
+        }
+        if (SkyWarsReloaded.getCfg().titlesEnabled()) {
+            String joined = new Messaging.MessageFormatter().setVariable("player", player.getDisplayName())
+                    .setVariable("players", "" + gameMap.getPlayerCount())
+                    .setVariable("maxplayers", "" + gameMap.getMaxPlayers()).format("game.waitstart-joined-the-game");
+            for (Player other : gameMap.getAlivePlayers()) {
+                if (!other.equals(player)) {
+                    Util.get().sendTitle(other, 2, 20, 2, "", joined);
                 }
             }
-                        new Messaging.MessageFormatter().setVariable("player", player.getDisplayName())
-                                        .setVariable("players", "" + gameMap.getPlayerCount())
-                                        .setVariable("maxplayers", "" + gameMap.getMaxPlayers()).format("game.waitstart-joined-the-game");
-            
-                for (final Player p : gameMap.getAlivePlayers()) {
-                        if (!p.equals(player)) {
-                                Util.get().playSound(p, p.getLocation(), SkyWarsReloaded.getCfg().getJoinSound(), 1, 1);
-                        }
+            String designer = gameMap.getDesigner();
+            String subtitle = designer == null || designer.isEmpty() ? ""
+                    : new Messaging.MessageFormatter().setVariable("designer", designer).format("titles.start-subtitle");
+            Util.get().sendTitle(player, 5, 60, 5,
+                    new Messaging.MessageFormatter().setVariable("map", gameMap.getDisplayName()).format("titles.start-title"),
+                    subtitle);
+        }
+        for (Player other : gameMap.getAlivePlayers()) {
+            if (!other.equals(player)) {
+                Util.get().playSound(other, other.getLocation(), SkyWarsReloaded.getCfg().getJoinSound(), 1, 1);
             }
-            
-                if (debug) {
-                        if (gameMap.getAlivePlayers().size() < gameMap.getMinTeams()) {
-                        Util.get().logToFile(debugName + ChatColor.YELLOW + "Waiting for More Players on map " + gameMap.getName());
-                        } else {
-                                Util.get().logToFile(debugName + ChatColor.YELLOW + "Starting Countdown for SkyWars Match on map " + gameMap.getName());
-                        }
-                }
-                gameMap.setMatchState(MatchState.WAITINGSTART);
-                String designer;
-                if (SkyWarsReloaded.getCfg().titlesEnabled()) {
-                if (gameMap.getDesigner() != null && gameMap.getDesigner().length() > 0) {
-                        designer = new Messaging.MessageFormatter().setVariable("designer", gameMap.getDesigner()).format("titles.start-subtitle");
-                } else {
-                        designer = "";
-                }
-                Util.get().sendTitle(player, 5, 60, 5, new Messaging.MessageFormatter().setVariable("map", gameMap.getDisplayName()).format("titles.start-title"),
-                                designer);
-                }
-        } else {
-                        Player player = pCard.getPlayer();
-                        if (player != null && player.isOnline()) {
-                        PlayerData pData = PlayerData.getPlayerData(player.getUniqueId());
-                        if (pData != null) {
-                                pData.restore(false);
-                                PlayerData.getPlayerData().remove(pData);
-                        } else {
-                                Util.get().clear(player);
-                                player.setGameMode(GameMode.SURVIVAL);
-                                player.setHealth(20);
-                                player.setFoodLevel(20);
-                                Location spawn = SkyWarsReloaded.getCfg().getSpawn();
-                                if (spawn != null) {
-                                        player.teleport(spawn, TeleportCause.END_PORTAL);
-                                }
-                        }
-                        if (debug) {
-                                Util.get().logToFile(debugName + ChatColor.YELLOW + player.getName() + " was unable to join the game and has been returned to lobby");
-                        }
-                }
-                pCard.reset();
         }
     }
-    
+
+    private boolean isCurrentJoin(Player player, GameMap gameMap, PlayerCard card, PlayerData joinData, long round) {
+        UUID uuid = player.getUniqueId();
+        return player.isOnline() && joinData.getPlayer() == player && gameMap.getRound() == round
+                && uuid.equals(card.getUUID()) && !gameMap.mapContainsDead(uuid)
+                && gameMap.getCurrentWorld() == player.getWorld() && PlayerData.getPlayerData(uuid) == joinData;
+    }
+
     private void preparePlayer(Player player, GameMap gameMap) {
         if (debug) {
                 Util.get().logToFile(debugName + ChatColor.YELLOW + "Preparing " + player.getName() + " for SkyWars");
         }
         player.setFoodLevel(20);
         player.setSaturation(20);
-        player.setHealth(20.0);
+        player.setHealth(Math.min(20.0, player.getMaxHealth()));
         player.setExp(0.0f);
         player.setLevel(0);
                 player.setScoreboard(SkyWarsReloaded.get().getServer().getScoreboardManager().getNewScoreboard());
@@ -321,6 +299,9 @@ public class MatchManager
                 }
                 if (gameMap.getFullTeams() >= gameMap.getMinTeams() || gameMap.getForceStart()) {
                     if (gameMap.getTimer() <= 0) {
+                        if (gameMap.hasPendingJoins()) {
+                            return;
+                        }
                         this.cancel();
                         if (gameMap.getMatchState() != MatchState.ENDING) {
                                 for (final Player player : gameMap.getAlivePlayers()) {
@@ -480,9 +461,11 @@ public class MatchManager
                                         World mapWorld = gameMap.getCurrentWorld();
                                         int hitPlayer = new Random().nextInt(100);
                                         if (hitPlayer <= 10) {
-                                                int size = gameMap.getAlivePlayers().size();
-                                                Player player = gameMap.getAlivePlayers().get(new Random().nextInt(size));
-                                                mapWorld.strikeLightning(player.getLocation());
+                                                List<Player> alivePlayers = gameMap.getAlivePlayers();
+                                                if (!alivePlayers.isEmpty()) {
+                                                    Player player = alivePlayers.get(new Random().nextInt(alivePlayers.size()));
+                                                    mapWorld.strikeLightning(player.getLocation());
+                                                }
                                         } else {
                                                 int x = Util.get().getRandomNum(-150, 150);
                                                 int z = Util.get().getRandomNum(-150, 150);
@@ -505,42 +488,35 @@ public class MatchManager
         }.runTaskTimer(SkyWarsReloaded.get(), 0L, 20L);
     }
            
-    private void won(final GameMap gameMap, final TeamCard winners, boolean endingClaimed) {
-        if (gameMap.getMatchState() == MatchState.ENDING && !endingClaimed) {
-            return;
-        }
-        gameMap.setMatchState(MatchState.ENDING);
+    private void finishMatch(final GameMap gameMap, final TeamCard winners) {
         if (winners != null) {
             if (debug) {
                 Util.get().logToFile(debugName + ChatColor.YELLOW + winners.getTeamName() + "Won the Match");
             }
-            int eloChange1 = 0;
-            
             for (PlayerCard pCard : winners.getPlayerCards()) {
                 if (pCard.getUUID() != null) {
                     Player player = pCard.getPlayer();
                     if (player != null) { gameMap.addWinner(player.getName()); }
                 }
             }
+            String winnerDisplay = SkyWarsReloaded.getCfg().usePlayerNames() ? winners.getPlayerNames() : winners.getTeamName();
+            SkyWarsReloaded.get().getServer().broadcastMessage(new Messaging.MessageFormatter()
+                    .setVariable("player1", winnerDisplay).setVariable("map", gameMap.getDisplayName())
+                    .format("game.broadcast-win"));
 
             for (PlayerCard pCard : winners.getPlayerCards()) {
                 Player win = pCard.getPlayer();
-                if (win == null || !win.isOnline()) continue;
-
-                pCard.getTeamCard().setPlace(1);
-                if (gameMap.getTeamSize() == 1) {
-                    pCard.calculateELO();
-                    eloChange1 = pCard.getEloChange();
+                if (!isCurrentPlayer(win)) {
+                    continue;
                 }
 
                 final PlayerStat winnerData = PlayerStat.getPlayerStats(win.getUniqueId().toString());
-                if (winnerData != null) {
+                if (winnerData != null && winnerData.isInitialized()) {
                     winnerData.setWins(winnerData.getWins() + 1);
                     final int multiplier = Util.get().getMultiplier(win);
                     winnerData.setXp(winnerData.getXp() + (multiplier * SkyWarsReloaded.getCfg().getWinnerXP()));
-                    if (gameMap.getTeamSize() == 1) {
-                        winnerData.setElo(pCard.getPostElo());
-                    }
+                    final int finalEloChange = applySoloElo(winnerData, pCard);
+                    DataStorage.get().saveStats(winnerData);
                     if (SkyWarsReloaded.getCfg().economyEnabled()) {
                         VaultUtils.get().give(win, multiplier * SkyWarsReloaded.getCfg().getWinnerEco());
                     }
@@ -550,27 +526,26 @@ public class MatchManager
                         sound.playSound(win.getLocation());
                     }
 
-                    final int finalEloChange = eloChange1;
-                    final String teamWinNames = winners.getPlayerNames();
-                    final String winnerDisplay = SkyWarsReloaded.getCfg().usePlayerNames() ? teamWinNames : winners.getTeamName();
+                    final long round = gameMap.getRound();
+                    final World world = gameMap.getCurrentWorld();
+                    final boolean survives = !gameMap.mapContainsDead(win.getUniqueId());
                     
                     new BukkitRunnable() {
                         @Override
                         public void run() {
-                            if (win == null || !win.isOnline()) return;
-
-                            SkyWarsReloaded.get().getServer().broadcastMessage(new Messaging.MessageFormatter()
-                                    .setVariable("player1", winnerDisplay).setVariable("map", gameMap.getDisplayName()).format("game.broadcast-win"));
+                            if (!canUseArenaPlayer(win, gameMap, world, round) || gameMap.getPlayerCard(win) != pCard) {
+                                return;
+                            }
 
                             if (SkyWarsReloaded.getCfg().titlesEnabled()) {
                                 Util.get().sendTitle(win, 5, 80, 5, new Messaging.MessageFormatter().format("titles.endgame-title-won"), new Messaging.MessageFormatter().format("titles.endgame-subtitle-won"));
                             }
 
-                            if (SkyWarsReloaded.getCfg().fireworksEnabled()) {
+                            if (survives && SkyWarsReloaded.getCfg().fireworksEnabled()) {
                                 Util.get().fireworks(win, 5, SkyWarsReloaded.getCfg().getFireWorksPer5Tick());
                             }
 
-                            if (SkyWarsReloaded.getCfg().particlesEnabled()) {
+                            if (survives && SkyWarsReloaded.getCfg().particlesEnabled()) {
                                 List<String> particles = new ArrayList<>();
                                 particles.add("FIREWORKS_SPARK");
                                 Util.get().surroundParticles(win, 1, particles, 8, 0);
@@ -581,10 +556,11 @@ public class MatchManager
                                     .setVariable("map", gameMap.getName()).format("game.won"));
 
                             Util.get().sendActionBar(win, new Messaging.MessageFormatter().setVariable("xp", "" + multiplier * SkyWarsReloaded.getCfg().getWinnerXP()).format("game.win-actionbar"));
+                            if (survives) {
+                                win.setAllowFlight(true);
+                                win.setFlying(true);
+                            }
                             Util.get().doCommands(SkyWarsReloaded.getCfg().getWinCommands(), win);
-                            
-                            win.setAllowFlight(true);
-                            win.setFlying(true);
                         }
                     }.runTaskLater(SkyWarsReloaded.get(), 20);
 
@@ -592,19 +568,19 @@ public class MatchManager
                     new BukkitRunnable() {
                         @Override
                         public void run() {
-                            if (win != null && win.isOnline() && gameMap.getMatchState() == MatchState.ENDING) {
+                            if (survives && canUseArenaPlayer(win, gameMap, world, round)
+                                    && gameMap.getPlayerCard(win) == pCard && !win.isDead()) {
                                 if (!gameMap.getSpectators().contains(win.getUniqueId())) {
                                     addSpectator(gameMap, win);
                                 }
                             }
                         }
-                    }.runTaskLater(SkyWarsReloaded.get(), specTime / 50);
+                    }.runTaskLater(SkyWarsReloaded.get(), Math.max(1, specTime / 50));
                 }
             }
         }
 
         if (gameMap.getMatchState() != MatchState.OFFLINE) {
-            gameMap.setMatchState(MatchState.ENDING);
             gameMap.getGameBoard().updateScoreboard();
             for (MatchEvent mEvent : gameMap.getEvents()) {
                 if (mEvent.hasFired()) {
@@ -616,352 +592,434 @@ public class MatchManager
     }
   
     private void endGame(final GameMap gameMap) {
+        if (!SkyWarsReloaded.get().isEnabled() || gameMap.getMatchState() != MatchState.ENDING) {
+            return;
+        }
         if (debug) {
-                Util.get().logToFile(debugName + ChatColor.YELLOW + "SkyWars Match Has Ended - Wating for teleport");
+            Util.get().logToFile(debugName + ChatColor.YELLOW + "SkyWars match ended. Waiting for teleport.");
         }
         gameMap.update();
         gameMap.setTimer(0);
-        if (SkyWarsReloaded.get().isEnabled() && !gameMap.getMatchState().equals(MatchState.OFFLINE)) {
-                final java.util.List<Player> saveSnapshot = new java.util.ArrayList<>(gameMap.getAllPlayers());
-                final java.util.Set<UUID> savedStatsSet = new java.util.HashSet<>();
-                if (SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
-                    for (final Player player : saveSnapshot) {
-                        if (player == null || !savedStatsSet.add(player.getUniqueId())) continue;
-                        PlayerStat toSave = PlayerStat.getPlayerStats(player.getUniqueId().toString());
-                        if (toSave != null) {
-                            DataStorage.get().saveStats(toSave);
+
+        final long round = gameMap.getRound();
+        final World world = gameMap.getCurrentWorld();
+        final long delay = Math.max(4, SkyWarsReloaded.getCfg().getTimeAfterMatch() * 20L);
+        new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (!isCurrentRound(gameMap, world, round) || gameMap.getMatchState() != MatchState.ENDING) {
+                    return;
+                }
+                Set<UUID> spectators = new HashSet<>(gameMap.getSpectators());
+                for (UUID uuid : spectators) {
+                    Player player = SkyWarsReloaded.get().getServer().getPlayer(uuid);
+                    if (isCurrentPlayer(player) && !isInOtherGame(player, gameMap)) {
+                        if (player.isDead()) {
+                            restorePlayer(player, false, false);
+                            continue;
+                        }
+                        removeSpectator(player);
+                    }
+                }
+                gameMap.getSpectators().clear();
+                for (Player player : gameMap.getAllPlayers()) {
+                    UUID uuid = player.getUniqueId();
+                    if (isInOtherGame(player, gameMap) || spectators.contains(uuid)) {
+                        continue;
+                    }
+                    if (canUseArenaPlayer(player, gameMap, world, round)) {
+                        if (gameMap.mapContainsDead(uuid)) {
+                            restorePlayer(player, false, false);
+                        } else {
+                            playerLeave(player, DamageCause.CUSTOM, true, false, true);
                         }
                     }
-                } else {
-                    new BukkitRunnable() {
-                        public void run() {
-                            for (final Player player : saveSnapshot) {
-                                if (player == null || !savedStatsSet.add(player.getUniqueId())) continue;
-                                PlayerStat toSave = PlayerStat.getPlayerStats(player.getUniqueId().toString());
-                                if (toSave != null) {
-                                    DataStorage.get().saveStats(toSave);
-                                }
-                            }
-                        }
-                    }.runTaskAsynchronously(SkyWarsReloaded.get());
                 }
-            new BukkitRunnable() {
-                public void run() {
-                                        java.util.Set<UUID> processedAsSpectator = new java.util.HashSet<>(gameMap.getSpectators());
-                        for (final UUID uuid: new java.util.HashSet<>(gameMap.getSpectators())) {
-                                final Player player = SkyWarsReloaded.get().getServer().getPlayer(uuid);
-                                if (player != null) {
-                                if (isInOtherGame(player, gameMap)) {
-                                        continue;
-                                }
-                                removeSpectator(player);
-                                }
+                new BukkitRunnable() {
+                    @Override
+                    public void run() {
+                        if (!isCurrentRound(gameMap, world, round) || gameMap.getMatchState() != MatchState.ENDING) {
+                            return;
                         }
-                        gameMap.getSpectators().clear();
-                        for (final Player player : gameMap.getAlivePlayers()) {
-                                if (player != null) {
-                                                                if (processedAsSpectator.contains(player.getUniqueId())) {
-                                                gameMap.removePlayer(player.getUniqueId());
-                                                continue;
-                                        }
-                                if (isInOtherGame(player, gameMap)) {
-                                        gameMap.removePlayer(player.getUniqueId());
-                                        continue;
-                                }
-                                if (PlayerData.getPlayerData(player.getUniqueId()) != null) {
-                                    PlayerData pd = PlayerData.getPlayerData(player.getUniqueId());
-                                    if (pd != null) {
-                                        pd.setTaggedBy(null);
-                                    }
-                                }
-                                MatchManager.this.playerLeave(player, DamageCause.CUSTOM, true, true, true);
-                                }
+                        if (SkyWarsReloaded.getCfg().bungeeMode()) {
+                            Util.get().doCommands(SkyWarsReloaded.getCfg().getGameEndCommands(), null);
+                        }
+                        gameMap.refreshMap();
+                        if (debug) {
+                            Util.get().logToFile(debugName + ChatColor.YELLOW + "SkyWars arena refreshed.");
+                        }
                     }
-                                        new BukkitRunnable() {
-                                                public void run() {
-                                                        if(SkyWarsReloaded.getCfg().bungeeMode()) {
-                                                                Util.get().doCommands(SkyWarsReloaded.getCfg().getGameEndCommands(), null);
-                                                        }
-                                                        gameMap.refreshMap();
-                                                        if (debug) {
-                                                                Util.get().logToFile(debugName + ChatColor.YELLOW + "SkyWars Match Has Ended - Anena has been refreshed");
-                                                        }
-                                                }
-                                        }.runTaskLater(SkyWarsReloaded.get(), (SkyWarsReloaded.getCfg().getTimeAfterMatch() * 20));
-                }
-            }.runTaskLater(SkyWarsReloaded.get(), (SkyWarsReloaded.getCfg().getTimeAfterMatch() * 20));
-        }
+                }.runTaskLater(SkyWarsReloaded.get(), delay);
+            }
+        }.runTaskLater(SkyWarsReloaded.get(), delay);
     }
-       
+
     public void removeSpectator(Player player) {
-        if (debug) {
-                Util.get().logToFile(debugName + ChatColor.YELLOW + player.getName() + " has been removed from spectators");
-        }
-        PlayerData pData = PlayerData.getPlayerData(player.getUniqueId());
-        if (pData != null) {
-                pData.restore(false);
-                PlayerData.getPlayerData().remove(pData);
-        }
-        for (GameMap gMap : GameMap.getMaps()) {
-            gMap.getSpectators().remove(player.getUniqueId());
-        }
+        removeSpectator(player, false);
     }
 
     public void removeSpectator(Player player, boolean skipBungee) {
         if (debug) {
                 Util.get().logToFile(debugName + ChatColor.YELLOW + player.getName() + " has been removed from spectators");
         }
-        PlayerData pData = PlayerData.getPlayerData(player.getUniqueId());
-        if (pData != null) {
-                pData.restore(false, skipBungee);
-                PlayerData.getPlayerData().remove(pData);
-        }
+        detachSpectator(player);
+        restorePlayer(player, false, skipBungee);
+    }
+
+    private void detachSpectator(Player player) {
+        UUID uuid = player.getUniqueId();
         for (GameMap gMap : GameMap.getMaps()) {
-            gMap.getSpectators().remove(player.getUniqueId());
+            if (gMap.getSpectators().remove(uuid) && gMap.getMatchState() == MatchState.ENDING
+                    && gMap.getPlayerCard(player) != null && !gMap.mapContainsDead(uuid)) {
+                gMap.removePlayer(uuid);
+            }
         }
     }
     
-    public void playerLeave(final Player player, DamageCause dCause, final boolean leftGame, boolean sendMessages, boolean playerQuit) {
-        SkyWarsReloaded.getOM().removePlayer(player.getUniqueId());
-        UUID playerUuid = player.getUniqueId();
-        
-        final GameMap gameMap = this.getPlayerMap(player);
+    public void playerLeave(Player player, DamageCause cause, boolean leftGame, boolean sendMessages, boolean playerQuit) {
+        playerLeave(player, cause, leftGame, sendMessages, playerQuit, false);
+    }
+
+    public void playerLeave(Player player, DamageCause cause, boolean leftGame, boolean sendMessages,
+                            boolean playerQuit, boolean skipBungee) {
+        UUID playerId = player.getUniqueId();
+        Player connected = SkyWarsReloaded.get().getServer().getPlayer(playerId);
+        if (connected != null && connected != player) {
+            return;
+        }
+        GameMap gameMap = getPlayerMap(player);
         if (gameMap == null) {
             return;
         }
-        if (gameMap.getMatchState() != MatchState.WAITINGSTART && gameMap.getMatchState() != MatchState.ENDING) {
-                gameMap.getTeamCard(player).getDead().add(player.getUniqueId());
-
-            boolean activeMatch = gameMap.getMatchState() != MatchState.WAITINGSTART;
-            boolean checkForWinner = !leftGame || sendMessages;
-            boolean matchEnding = activeMatch && checkForWinner && gameMap.getTeamsleft() <= 1;
-            TeamCard winningTeam = null;
-            if (matchEnding) {
-                winningTeam = gameMap.getTeamsleft() >= 1 ? gameMap.getWinningTeam() : null;
-                gameMap.setMatchState(MatchState.ENDING);
+        SkyWarsReloaded.getOM().removePlayer(playerId);
+        PlayerStat stats = initializedStats(playerId);
+        if (gameMap.getMatchState() == MatchState.PLAYING && SkyWarsReloaded.get().isEnabled()) {
+            TeamCard team = gameMap.getTeamCard(player);
+            if (team == null || team.getDead().contains(playerId)) {
+                return;
             }
-            
-            PlayerCard pCard = gameMap.getPlayerCard(player);
-            pCard.getTeamCard().setPlace(gameMap.getTeamCards().size() + 1 - gameMap.getTeamsOut());
-            int eloChange1 = 0;
-            if (gameMap.getTeamSize() == 1) {
-                pCard.calculateELO();
-                eloChange1 = pCard.getEloChange();
+            team.getDead().add(playerId);
+            if (team.isElmininated()) {
+                queueElimination(gameMap, team, new EliminationBatch.Elimination(player, leftGame, sendMessages));
             }
-            final int eloChange = eloChange1;
-            player.setNoDamageTicks(1);
-            final PlayerData playerData = PlayerData.getPlayerData(player.getUniqueId());
-            if (playerData != null) {
-                if (leftGame) {
-                                        if (playerData.getTaggedBy() != null && playerData.getTaggedBy().getPlayer() != null && playerData.getTaggedBy().getPlayer() != player && System.currentTimeMillis() - playerData.getTaggedBy().getTime() < 10000) {
-                                                if (sendMessages) {
-                                                        PlayerStat playerStat = PlayerStat.getPlayerStats(player.getUniqueId().toString());
-                                                        if (playerStat != null) {
-                                                                playerStat.incrementRunCount();
-                                                        }
-                                                        
-                                                        this.message(gameMap, new Messaging.MessageFormatter()
-                                                                        .withPrefix()
-                                                                        .setVariable("player", player.getName())
-                                                                        .setVariable("killer", playerData.getTaggedBy().getPlayer().getName())
-                                                                        .format("game.death.quit-while-tagged"));
-                                                        updatePlayerData(player, pCard, playerData);
-                                                        Player killer = playerData.getTaggedBy().getPlayer();
-                                                        if (killer != null && killer.isOnline()) {
-                                                            String killSubtitleMsg = ChatColor.translateAlternateColorCodes('&',
-                                                                    SkyWarsReloaded.getExtConfig().getKillSubtitle());
-                                                            Util.get().sendTitle(killer,
-                                                                    SkyWarsReloaded.getExtConfig().getFadein(),
-                                                                    SkyWarsReloaded.getExtConfig().getStay(),
-                                                                    SkyWarsReloaded.getExtConfig().getFadeout(),
-                                                                    "",
-                                                                    killSubtitleMsg);
-                                                        }
-                                                }
-                                        } else {
-                                                if (sendMessages) {
-                                                        if (gameMap.getMatchState() != MatchState.ENDING || matchEnding) {
-                                                                this.message(gameMap, new Messaging.MessageFormatter().setVariable("player", player.getName()).format("game.left-the-game"));
-                                                                PlayerStat loserData = PlayerStat.getPlayerStats(player.getUniqueId().toString());
-                                                                if (gameMap.getTeamSize() == 1 && loserData != null) {
-                                                                        loserData.setElo(pCard.getPostElo());
-                                                                }
-                                                        }
-                                                }
-                                        }
-                    playerData.restore(playerQuit);
-                    PlayerData.getPlayerData().remove(playerData);
-                } else {
-                                        if (debug) {
-                                                Util.get().logToFile(debugName + ChatColor.YELLOW + player.getName() + " died. Respawning.");
-                                        }
-                                        if (sendMessages) {
-                                            if (playerData.getTaggedBy() != null && System.currentTimeMillis() - playerData.getTaggedBy().getTime() < 10000
-                                                    && playerData.getTaggedBy().getPlayer() != null && playerData.getTaggedBy().getPlayer() != player) {
-                                                        Player killer = playerData.getTaggedBy().getPlayer();
-                                                        this.message(gameMap, Util.get().getDeathMessage(dCause, true, player, killer));
-                                                        updatePlayerData(player, pCard, playerData);
-                                                        
-                                                        if (killer != null && killer.isOnline()) {
-                                                                boolean isProjectileKill = playerData.getTaggedBy().isProjectile();
 
-                                                                if (isProjectileKill && dCause != DamageCause.VOID) {
-                                                                        double distance = killer.getLocation().distance(player.getLocation());
-                                                                        String bowKillMsg = SkyWarsReloaded.getExtConfig().getBowKill()
-                                                                                .replace("{target}", player.getName())
-                                                                                .replace("{player}", killer.getName())
-                                                                                .replace("{distance}", String.format("%.2f", distance));
-                                                                        String coloredMsg = ChatColor.translateAlternateColorCodes('&', bowKillMsg);
-                                                                        
-                                                                        for (final Player alive : gameMap.getAlivePlayers()) {
-                                                                                if (alive != null) {
-                                                                                        alive.sendMessage(coloredMsg);
-                                                                                }
-                                                                        }
-                                                                        for (final UUID uuid : gameMap.getSpectators()) {
-                                                                                Player spec = SkyWarsReloaded.get().getServer().getPlayer(uuid);
-                                                                                if (spec != null) {
-                                                                                        spec.sendMessage(coloredMsg);
-                                                                                }
-                                                                        }
-                                                                        if (player != null && player.isOnline()) {
-                                                                                player.sendMessage(coloredMsg);
-                                                                        }
-                                                                }
-                                                                String killSubtitleMsg = ChatColor.translateAlternateColorCodes('&',
-                                                                        SkyWarsReloaded.getExtConfig().getKillSubtitle());
-                                                                Util.get().sendTitle(killer,
-                                                                        SkyWarsReloaded.getExtConfig().getFadein(),
-                                                                        SkyWarsReloaded.getExtConfig().getStay(),
-                                                                        SkyWarsReloaded.getExtConfig().getFadeout(),
-                                                                        "",
-                                                                        killSubtitleMsg);
-                                                        }
-                                                } else {
-                                                        this.message(gameMap, Util.get().getDeathMessage(dCause, false, player, player));
-                                                        PlayerStat loserData = PlayerStat.getPlayerStats(player.getUniqueId().toString());
-                                                        if (loserData != null) {
-                                loserData.setDeaths(loserData.getDeaths() + 1);
-                                if (gameMap.getTeamSize() == 1) {
-                                    loserData.setElo(pCard.getPostElo());
-                                }
-                            }
-                                                }
-                                        }
-                                        if (SkyWarsReloaded.get().isEnabled()) {
-                                                new BukkitRunnable() {
-                                                        public void run() {
-                                                                Util.get().respawnPlayer(player);
-                                                        }
-                                                }.runTaskLater(SkyWarsReloaded.get(), 3L);
+            long round = gameMap.getRound();
+            World world = gameMap.getCurrentWorld();
+            PlayerData data = PlayerData.getPlayerData(playerId);
+            Tagged tag = data == null ? null : data.getTaggedBy();
+            Player killer = tag == null ? null : tag.getPlayer();
+            boolean tagged = killer != null && !playerId.equals(killer.getUniqueId())
+                    && gameMap.getPlayerCard(killer) != null && System.currentTimeMillis() - tag.getTime() < 10000;
 
-                                                new BukkitRunnable() {
-                                                        public void run() {
-                                                                player.sendMessage(new Messaging.MessageFormatter()
-                                                                                .setVariable("score", Util.get().formatScore(eloChange))
-                                                                                .setVariable("map", gameMap.getName()).format("game.lost"));
-                                                        }
-                                                }.runTaskLater(SkyWarsReloaded.get(), 10L);
-                                        }
-                }         
-                if (sendMessages) {
-                        if (activeMatch) {
-                                if (pCard.getTeamCard().isElmininated()) {
-                                        for (PlayerCard card: pCard.getTeamCard().getPlayerCards()) {
-                                                if (card.getPlayer() != null) {
-                                        PlayerStat loserData = PlayerStat.getPlayerStats(card.getPlayer().getUniqueId().toString());
-                                        if (loserData != null) {
-                                                                                loserData.setLosts(loserData.getLosses() + 1);
-                                                                        }
-                                                }
-                                        }
-                                }
+            if (sendMessages) {
+                if (!leftGame || tagged) {
+                    if (stats != null) {
+                        stats.setDeaths(stats.getDeaths() + 1);
+                        if (leftGame) {
+                            stats.incrementRunCount();
+                        }
+                        DataStorage.get().saveStats(stats);
                     }
                 }
+                if (tagged) {
+                    recordKill(gameMap, player, killer, tag, cause, leftGame, round, world);
+                } else if (leftGame) {
+                    message(gameMap, new Messaging.MessageFormatter()
+                            .setVariable("player", player.getName()).format("game.left-the-game"));
+                } else {
+                    message(gameMap, Util.get().getDeathMessage(cause, false, player, player));
+                }
             }
-            if (matchEnding) {
-                this.won(gameMap, winningTeam, true);
+
+            if (leftGame) {
+                restorePlayer(player, playerQuit, skipBungee);
+            } else {
+                scheduleArenaRespawn(player, gameMap);
             }
-            for (UUID uuid: gameMap.getSpectators()) {
-                Player spec = SkyWarsReloaded.get().getServer().getPlayer(uuid);
-                prepareSpectateInv(spec, gameMap);
+            gameMap.getGameBoard().updateScoreboardVar(ScoreVar.PLAYERS);
+            for (UUID uuid : new HashSet<>(gameMap.getSpectators())) {
+                Player spectator = SkyWarsReloaded.get().getServer().getPlayer(uuid);
+                if (canUseArenaPlayer(spectator, gameMap, world, round)) {
+                    prepareSpectateInv(spectator, gameMap);
+                }
             }
         } else {
-                gameMap.removePlayer(playerUuid);
-                        
-                if (SkyWarsReloaded.getCfg().titlesEnabled()) {
-                        for (final Player p : gameMap.getAlivePlayers()) {
-                                if (!p.equals(player)) {
-                            Util.get().sendTitle(p, 2, 20, 2, "", 
-                                        new Messaging.MessageFormatter().setVariable("player", player.getDisplayName())
-                                                                                .setVariable("players", "" + gameMap.getPlayerCount())
-                                                                                .setVariable("maxplayers", "" + gameMap.getMaxPlayers()).format("game.left-the-game"));
-                                }
-                        }
-                }
-                message(gameMap, new Messaging.MessageFormatter().setVariable("player", player.getDisplayName())
-                                        .setVariable("players", "" + gameMap.getPlayerCount())
-                                        .setVariable("maxplayers", "" + gameMap.getMaxPlayers()).format("game.left-the-game"));
-                
-                
-                for (final Player p : gameMap.getAlivePlayers()) {
-                        Util.get().playSound(p, p.getLocation(), SkyWarsReloaded.getCfg().getLeaveSound(), 1, 1);
-                }
-                        
-            final PlayerData playerData = PlayerData.getPlayerData(player.getUniqueId());
-            if (playerData != null) {
-                playerData.restore(playerQuit);
-                PlayerData.getPlayerData().remove(playerData);
-            }
-        }
-        final PlayerStat statToQueue = PlayerStat.getPlayerStats(player.getUniqueId().toString());
-        if (statToQueue != null) {
-            if (SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
-                DataStorage.get().saveStats(statToQueue);
-            } else {
-                new BukkitRunnable() {
-                    public void run() {
-                        DataStorage.get().saveStats(statToQueue);
+            gameMap.removePlayer(playerId);
+            if (sendMessages) {
+                String notice = new Messaging.MessageFormatter()
+                        .setVariable("player", player.getDisplayName())
+                        .setVariable("players", Integer.toString(gameMap.getPlayerCount()))
+                        .setVariable("maxplayers", Integer.toString(gameMap.getMaxPlayers()))
+                        .format("game.left-the-game");
+                message(gameMap, notice);
+                for (Player remaining : gameMap.getAlivePlayers()) {
+                    if (SkyWarsReloaded.getCfg().titlesEnabled()) {
+                        Util.get().sendTitle(remaining, 2, 20, 2, "", notice);
                     }
-                }.runTaskAsynchronously(SkyWarsReloaded.get());
+                    Util.get().playSound(remaining, remaining.getLocation(), SkyWarsReloaded.getCfg().getLeaveSound(), 1, 1);
+                }
             }
-        }
-        if (debug) {
-                Util.get().logToFile(debugName + ChatColor.YELLOW + player.getName() + " Has Left The SkyWars Match on map" + gameMap.getName());
+            if (!leftGame) {
+                scheduleArenaRespawn(player, gameMap);
+            }
+            restorePlayer(player, playerQuit, skipBungee);
         }
     }
-    
-    private void updatePlayerData(Player player, PlayerCard pCard, PlayerData playerData) {
-        PlayerStat loserData = PlayerStat.getPlayerStats(player.getUniqueId().toString());
-        if (loserData != null) {
-            loserData.setDeaths(loserData.getDeaths() + 1);
-            loserData.setElo(pCard.getPostElo());
+
+    private void queueElimination(GameMap gameMap, TeamCard team, EliminationBatch.Elimination elimination) {
+        EliminationBatch existing = pendingEliminations.get(gameMap);
+        if (existing != null && existing.round == gameMap.getRound()) {
+            existing.teams.putIfAbsent(team, elimination);
+            return;
         }
-                Player killer = playerData.getTaggedBy().getPlayer();
-                PlayerStat killerData = PlayerStat.getPlayerStats(killer);
-                int multiplier = Util.get().getMultiplier(killer);
-                if(killerData != null) {
-            killerData.setKills(killerData.getKills() + 1);
-            killerData.setXp(killerData.getXp() + (multiplier * SkyWarsReloaded.getCfg().getKillerXP()));
-            KillSoundOption sound = (KillSoundOption) KillSoundOption.getPlayerOptionByKey(killerData.getKillSound());
+
+        final EliminationBatch batch = new EliminationBatch(gameMap);
+        batch.teams.put(team, elimination);
+        pendingEliminations.put(gameMap, batch);
+        // Bukkit dispatches lethal damage serially. Keep the arena playable through this tick.
+        new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (pendingEliminations.remove(gameMap, batch) && batch.placeTeams()) {
+                    settleEliminations(batch);
+                }
+            }
+        }.runTaskLater(SkyWarsReloaded.get(), 1L);
+    }
+
+    public boolean hasPendingRating(Player player) {
+        for (EliminationBatch batch : pendingEliminations.values()) {
+            if (batch.gameMap.getTeamSize() != 1 || batch.gameMap.getRound() != batch.round) {
+                continue;
+            }
+            TeamCard team = batch.gameMap.getTeamCard(player);
+            EliminationBatch.Elimination elimination = batch.teams.get(team);
+            if (elimination != null && elimination.scored) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void settleEliminations(EliminationBatch batch) {
+        GameMap gameMap = batch.gameMap;
+        World world = gameMap.getCurrentWorld();
+        if (batch.teamsLeft <= 1) {
+            gameMap.setMatchState(MatchState.ENDING);
+        }
+        for (Map.Entry<TeamCard, EliminationBatch.Elimination> entry : batch.teams.entrySet()) {
+            EliminationBatch.Elimination elimination = entry.getValue();
+            if (!elimination.scored || batch.isDraw()) {
+                continue;
+            }
+            int eloChange = 0;
+            for (PlayerCard card : entry.getKey().getPlayerCards()) {
+                PlayerStat stats = initializedStats(card.getUUID());
+                if (stats == null) {
+                    continue;
+                }
+                stats.setLosts(stats.getLosses() + 1);
+                eloChange += applySoloElo(stats, card);
+                DataStorage.get().saveStats(stats);
+            }
+            if (!elimination.leftGame && canUseArenaPlayer(elimination.player, gameMap, world, batch.round)) {
+                elimination.player.sendMessage(new Messaging.MessageFormatter()
+                        .setVariable("score", Util.get().formatScore(eloChange))
+                        .setVariable("map", gameMap.getName()).format("game.lost"));
+            }
+        }
+        if (batch.isDraw()) {
+            String notice = new Messaging.MessageFormatter()
+                    .setVariable("map", gameMap.getDisplayName()).format("game.draw");
+            Set<UUID> notified = new HashSet<>();
+            for (Player player : gameMap.getAllPlayers()) {
+                if (canUseArenaPlayer(player, gameMap, world, batch.round) && notified.add(player.getUniqueId())) {
+                    player.sendMessage(notice);
+                }
+            }
+            for (UUID uuid : new HashSet<>(gameMap.getSpectators())) {
+                Player spectator = SkyWarsReloaded.get().getServer().getPlayer(uuid);
+                if (canUseArenaPlayer(spectator, gameMap, world, batch.round) && notified.add(uuid)) {
+                    spectator.sendMessage(notice);
+                }
+            }
+        }
+        if (batch.teamsLeft <= 1) {
+            finishMatch(gameMap, gameMap.getWinningTeam());
+        }
+    }
+
+    static int updatedElo(int current, int change) {
+        if (change == 0) {
+            return current;
+        }
+        long floor = current > 0 ? 1 : Integer.MIN_VALUE;
+        return (int) Math.max(floor, Math.min(Integer.MAX_VALUE, (long) current + change));
+    }
+
+    private int applySoloElo(PlayerStat stats, PlayerCard card) {
+        if (card.getTeamCard().getGameMap().getTeamSize() != 1) {
+            return 0;
+        }
+        int previous = stats.getElo();
+        int updated = updatedElo(previous, card.calculateEloChange());
+        if (updated != previous) {
+            stats.setElo(updated);
+        }
+        return updated - previous;
+    }
+
+    private PlayerStat initializedStats(UUID uuid) {
+        PlayerStat stats = uuid == null ? null : PlayerStat.getPlayerStats(uuid);
+        return stats != null && stats.isInitialized() ? stats : null;
+    }
+
+    private void recordKill(GameMap gameMap, Player player, Player killer, Tagged tag, DamageCause cause,
+                            boolean leftGame, long round, World world) {
+        PlayerStat killerStats = initializedStats(killer.getUniqueId());
+        int multiplier = Util.get().getMultiplier(killer);
+        if (killerStats != null) {
+            killerStats.setKills(killerStats.getKills() + 1);
+            killerStats.setXp(killerStats.getXp() + multiplier * SkyWarsReloaded.getCfg().getKillerXP());
+            DataStorage.get().saveStats(killerStats);
+        }
+
+        if (leftGame) {
+            message(gameMap, new Messaging.MessageFormatter().withPrefix()
+                    .setVariable("player", player.getName()).setVariable("killer", killer.getName())
+                    .format("game.death.quit-while-tagged"));
+        } else {
+            message(gameMap, Util.get().getDeathMessage(cause, true, player, killer));
+        }
+        if (!canUseArenaPlayer(killer, gameMap, world, round)) {
+            return;
+        }
+        if (killerStats != null) {
+            KillSoundOption sound = (KillSoundOption) KillSoundOption.getPlayerOptionByKey(killerStats.getKillSound());
             if (sound != null) {
                 sound.playSound(killer.getLocation());
             }
         }
-                if (SkyWarsReloaded.getCfg().economyEnabled()) {
-                        VaultUtils.get().give(killer, multiplier * SkyWarsReloaded.getCfg().getKillerEco());
-                }
-                Util.get().sendActionBar(killer, new Messaging.MessageFormatter().setVariable("xp", "" + multiplier * SkyWarsReloaded.getCfg().getKillerXP()).format("game.kill-actionbar"));
-                Util.get().doCommands(SkyWarsReloaded.getCfg().getKillCommands(), killer);
+        if (!leftGame && tag.isProjectile() && cause != DamageCause.VOID && player.getWorld() == killer.getWorld()) {
+            double distance = killer.getLocation().distance(player.getLocation());
+            String bowKill = SkyWarsReloaded.getExtConfig().getBowKill()
+                    .replace("{target}", player.getName())
+                    .replace("{player}", killer.getName())
+                    .replace("{distance}", String.format("%.2f", distance));
+            String notice = ChatColor.translateAlternateColorCodes('&', bowKill);
+            message(gameMap, notice);
+            player.sendMessage(notice);
+        }
+        if (SkyWarsReloaded.getCfg().economyEnabled()) {
+            VaultUtils.get().give(killer, multiplier * SkyWarsReloaded.getCfg().getKillerEco());
+        }
+        Util.get().sendTitle(killer, SkyWarsReloaded.getExtConfig().getFadein(),
+                SkyWarsReloaded.getExtConfig().getStay(), SkyWarsReloaded.getExtConfig().getFadeout(),
+                "", ChatColor.translateAlternateColorCodes('&', SkyWarsReloaded.getExtConfig().getKillSubtitle()));
+        Util.get().sendActionBar(killer, new Messaging.MessageFormatter()
+                .setVariable("xp", Integer.toString(multiplier * SkyWarsReloaded.getCfg().getKillerXP()))
+                .format("game.kill-actionbar"));
+        Util.get().doCommands(SkyWarsReloaded.getCfg().getKillCommands(), killer);
     }
 
-        public GameMap getPlayerMap(final Player v0) {
-        if (v0 != null) {
-            for (final GameMap gameMap : GameMap.getMaps()) {
-                for (final Player player : gameMap.getAlivePlayers()) {
-                        if (v0.equals(player)) {
-                                return gameMap; 
-                        }
+    public boolean isCurrentPlayer(Player player) {
+        return player != null && player.isOnline()
+                && SkyWarsReloaded.get().getServer().getPlayer(player.getUniqueId()) == player;
+    }
+
+    private boolean isCurrentRound(GameMap gameMap, World world, long round) {
+        return world != null && gameMap.getRound() == round && gameMap.getCurrentWorld() == world;
+    }
+
+    public boolean canUseArenaPlayer(Player player, GameMap gameMap, World world, long round) {
+        return isCurrentPlayer(player) && isCurrentRound(gameMap, world, round) && player.getWorld() == world
+                && gameMap.getMatchState() != MatchState.OFFLINE && !isInOtherGame(player, gameMap);
+    }
+
+    public void scheduleArenaRespawn(final Player player, final GameMap gameMap) {
+        if (!SkyWarsReloaded.get().isEnabled()) {
+            return;
+        }
+        final long round = gameMap.getRound();
+        final World world = gameMap.getCurrentWorld();
+        final PlayerData data = PlayerData.getPlayerData(player.getUniqueId());
+        new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (canUseArenaPlayer(player, gameMap, world, round) && player.isDead()
+                        && (gameMap.getPlayerCard(player) != null
+                                || gameMap.getSpectators().contains(player.getUniqueId())
+                                || (data != null && data.isRestoreOnRespawn()
+                                        && PlayerData.getPlayerData(player.getUniqueId()) == data))) {
+                    Util.get().respawnPlayer(player);
+                }
+            }
+        }.runTaskLater(SkyWarsReloaded.get(), 3L);
+    }
+
+    private void restorePlayer(Player player, boolean playerQuit, boolean skipBungee) {
+        PlayerData data = PlayerData.getPlayerData(player.getUniqueId());
+        if (data == null || data.getPlayer() != player) {
+            return;
+        }
+        if (player.isDead() || player.getHealth() <= 0) {
+            data.setRestoreOnRespawn(true);
+            return;
+        }
+        data.restore(playerQuit, skipBungee);
+        PlayerData.getPlayerData().remove(data);
+    }
+
+    public void onArenaDisconnect(Player player) {
+        Player connected = SkyWarsReloaded.get().getServer().getPlayer(player.getUniqueId());
+        if (connected != null && connected != player) {
+            return;
+        }
+        detachSpectator(player);
+        PlayerData data = PlayerData.getPlayerData(player.getUniqueId());
+        if (data == null) {
+            return;
+        }
+        if (player.isDead() || player.getHealth() <= 0) {
+            data.setRestoreOnRespawn(true);
+        } else {
+            restorePlayer(player, true, true);
+        }
+    }
+
+    public void restoreAfterReconnect(final Player player) {
+        final PlayerData data = PlayerData.getPlayerData(player.getUniqueId());
+        if (data == null || !data.isRestoreOnRespawn() || !data.reattachPlayer(player)) {
+            return;
+        }
+        new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (!isCurrentPlayer(player) || PlayerData.getPlayerData(player.getUniqueId()) != data) {
+                    return;
+                }
+                if (player.isDead()) {
+                    Util.get().respawnPlayer(player);
+                } else {
+                    restoreAfterRespawn(player, data);
+                }
+            }
+        }.runTaskLater(SkyWarsReloaded.get(), 1L);
+    }
+
+    public void restoreAfterRespawn(Player player, PlayerData data) {
+        if (isCurrentPlayer(player) && PlayerData.getPlayerData(player.getUniqueId()) == data
+                && getPlayerMap(player) == null && !isSpectating(player)) {
+            restorePlayer(player, true, false);
+        }
+    }
+
+    public GameMap getPlayerMap(Player player) {
+        if (player != null) {
+            UUID uuid = player.getUniqueId();
+            for (GameMap gameMap : GameMap.getMaps()) {
+                if (gameMap.getPlayerCard(player) != null && !gameMap.mapContainsDead(uuid)) {
+                    return gameMap;
                 }
             }
         }
@@ -985,7 +1043,7 @@ public class MatchManager
         public GameMap getDeadPlayerMap(final Player v0) {
                 if (v0 != null) {
             for (final GameMap gameMap : GameMap.getMaps()) {
-                if (gameMap.mapContainsDead(v0.getUniqueId())) {
+                 if (gameMap.getCurrentWorld() == v0.getWorld() && gameMap.mapContainsDead(v0.getUniqueId())) {
                         return gameMap; 
                 }
             }
@@ -1031,83 +1089,101 @@ public class MatchManager
         this.waitTime = waitTime;
     }
     
-        public void addSpectator(final GameMap gameMap, final Player player) {
-        if (player != null) {
-                World world = gameMap.getCurrentWorld();
-                CoordLoc ss = gameMap.getSpectateSpawn();
-                        Location spectateSpawn = new Location(world, ss.getX(), ss.getY(), ss.getZ());
-            player.teleport(spectateSpawn, TeleportCause.END_PORTAL);
-            
-            new BukkitRunnable() {
-                                @Override
-                                public void run() {
-                                        PlayerData pd = PlayerData.getPlayerData(player.getUniqueId());
-                                        if (pd == null) {
-                                                PlayerData.getPlayerData().add(new PlayerData(player));
-                                        }
-                            Util.get().clear(player);
-                            player.getInventory().setBoots(new ItemStack(Material.AIR, 1));
-                            player.getInventory().setChestplate(new ItemStack(Material.AIR, 1));
-                            player.getInventory().setHelmet(new ItemStack(Material.AIR, 1));
-                            player.getInventory().setLeggings(new ItemStack(Material.AIR, 1));
-                            player.setGameMode(GameMode.SPECTATOR);
-                            player.setScoreboard(gameMap.getGameBoard().getScoreboard());
-                            
-                            prepareSpectateInv(player, gameMap);
-                                
-                                ItemStack exitItem = new ItemStack(Material.IRON_DOOR, 1);
-                                ItemMeta exit = exitItem.getItemMeta();
-                                exit.setDisplayName(new Messaging.MessageFormatter().format("spectate.exititemname"));
-                                List<String> lore = new ArrayList<>();
-                                lore.add(new Messaging.MessageFormatter().format("spectate.exititemlore"));
-                                exit.setLore(lore);
-                                exitItem.setItemMeta(exit);
-                            player.getInventory().setItem(8, exitItem);
+    public void addSpectator(GameMap gameMap, Player player) {
+        tryAddSpectator(gameMap, player);
+    }
 
-                            ItemStack againItem = new ItemStack(Material.MINECART, 1);
-                            ItemMeta again = againItem.getItemMeta();
-                            again.setDisplayName(new Messaging.MessageFormatter().format("spectate.againitemname"));
-                            again.setLore(new Messaging.MessageFormatter().formatList("spectate.againitemlore"));
-                            againItem.setItemMeta(again);
-                            player.getInventory().setItem(7, againItem);
-
-                            player.sendMessage(new Messaging.MessageFormatter().format("spectate.startmessage"));
-                            player.sendMessage(new Messaging.MessageFormatter().format("spectate.startmessage2"));
-                                if (debug) {
-                                Util.get().logToFile(debugName + ChatColor.YELLOW + player.getName() + " has been added to spectators");
-                                }
-                                }
-
-            }.runTaskLater(SkyWarsReloaded.get(), 3);
-            gameMap.getSpectators().add(player.getUniqueId());
+    public boolean tryAddSpectator(GameMap gameMap, Player player) {
+        long round = gameMap.getRound();
+        World world = gameMap.getCurrentWorld();
+        CoordLoc spawn = gameMap.getSpectateSpawn();
+        MatchState state = gameMap.getMatchState();
+        if (!isCurrentPlayer(player) || player.isDead() || player.getHealth() <= 0 || world == null || spawn == null
+                || (state != MatchState.PLAYING && state != MatchState.ENDING)
+                || PatrolUtils.isPatrolling(player) || isInOtherGame(player, gameMap)
+                || (state == MatchState.PLAYING && getPlayerMap(player) == gameMap)) {
+            return false;
         }
+        UUID uuid = player.getUniqueId();
+        if (gameMap.getSpectators().contains(uuid)) {
+            return true;
         }
-        
-        private void prepareSpectateInv(Player player, GameMap gameMap) {
-                int slot = 9;
-        for (Player player1: gameMap.getAlivePlayers()) {
-            if (player1 != null) {
-                    ItemStack playerhead1 = SkyWarsReloaded.getNMS().getBlankPlayerHead();
-                        SkullMeta meta1 = (SkullMeta)playerhead1.getItemMeta();
-                        SkyWarsReloaded.getNMS().updateSkull(meta1, player1);
-                        meta1.setDisplayName(ChatColor.YELLOW + player1.getName());
-                        List<String> lore = new ArrayList<>();
-                        lore.add(new Messaging.MessageFormatter().setVariable("player", player1.getName()).format("spectate.playeritemlore"));
-                        meta1.setLore(lore);
-                        playerhead1.setItemMeta(meta1);
-                        if (player != null) {
-                                        player.getInventory().setItem(slot, playerhead1);
-                                } else {
-                                break;
-                                }
-                        slot++;
+        PlayerData data = PlayerData.getPlayerData(uuid);
+        if (data != null && (data.getPlayer() != player || data.isRestoreOnRespawn())) {
+            return false;
+        }
+        Location location = new Location(world, spawn.getX(), spawn.getY(), spawn.getZ());
+        boolean alreadyAtSpawn = player.getWorld() == world && player.getLocation().distanceSquared(location) < 1.0;
+        if (!alreadyAtSpawn && !player.teleport(location, TeleportCause.END_PORTAL)) {
+            return false;
+        }
+        if (!canUseArenaPlayer(player, gameMap, world, round)) {
+            return false;
+        }
+
+        if (PlayerData.getPlayerData(uuid) != data) {
+            return false;
+        }
+        if (data == null) {
+            PlayerData.getPlayerData().add(new PlayerData(player));
+        }
+        gameMap.getSpectators().add(uuid);
+        Util.get().clear(player);
+        player.getInventory().setArmorContents(new ItemStack[4]);
+        player.setGameMode(GameMode.SPECTATOR);
+        player.setScoreboard(gameMap.getGameBoard().getScoreboard());
+
+        ItemStack exitItem = new ItemStack(Material.IRON_DOOR, 1);
+        ItemMeta exit = exitItem.getItemMeta();
+        exit.setDisplayName(new Messaging.MessageFormatter().format("spectate.exititemname"));
+        List<String> lore = new ArrayList<>();
+        lore.add(new Messaging.MessageFormatter().format("spectate.exititemlore"));
+        exit.setLore(lore);
+        exitItem.setItemMeta(exit);
+        player.getInventory().setItem(8, exitItem);
+
+        ItemStack againItem = new ItemStack(Material.MINECART, 1);
+        ItemMeta again = againItem.getItemMeta();
+        again.setDisplayName(new Messaging.MessageFormatter().format("spectate.againitemname"));
+        again.setLore(new Messaging.MessageFormatter().formatList("spectate.againitemlore"));
+        againItem.setItemMeta(again);
+        player.getInventory().setItem(7, againItem);
+        prepareSpectateInv(player, gameMap);
+
+        player.sendMessage(new Messaging.MessageFormatter().format("spectate.startmessage"));
+        player.sendMessage(new Messaging.MessageFormatter().format("spectate.startmessage2"));
+        if (debug) {
+            Util.get().logToFile(debugName + ChatColor.YELLOW + player.getName() + " has been added to spectators");
+        }
+        return true;
+    }
+
+    private void prepareSpectateInv(Player player, GameMap gameMap) {
+        for (int slot = 9; slot <= 35; slot++) {
+            player.getInventory().clear(slot);
+        }
+        int slot = 9;
+        for (Player contestant : gameMap.getAlivePlayers()) {
+            if (slot > 35) {
+                break;
             }
+            if (contestant.equals(player) || gameMap.getSpectators().contains(contestant.getUniqueId())) {
+                continue;
+            }
+            ItemStack playerHead = SkyWarsReloaded.getNMS().getBlankPlayerHead();
+            SkullMeta meta = (SkullMeta) playerHead.getItemMeta();
+            SkyWarsReloaded.getNMS().updateSkull(meta, contestant);
+            meta.setDisplayName(ChatColor.YELLOW + contestant.getName());
+            List<String> lore = new ArrayList<>();
+            lore.add(new Messaging.MessageFormatter().setVariable("player", contestant.getName())
+                    .format("spectate.playeritemlore"));
+            meta.setLore(lore);
+            playerHead.setItemMeta(meta);
+            player.getInventory().setItem(slot++, playerHead);
         }
-                if (player != null) {
-                        player.updateInventory();
-                }
-        }
-        
+        player.updateInventory();
+    }
+
         private void announceTimer(final GameMap gameMap) {
         final int v1 = gameMap.getTimer();
         String time;

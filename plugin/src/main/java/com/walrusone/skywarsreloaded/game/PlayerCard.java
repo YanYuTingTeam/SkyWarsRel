@@ -14,8 +14,6 @@ public class PlayerCard {
 	private UUID uuid;
 	private TeamCard tCard;
 	private int preElo;
-	private int postElo;
-	private int eloChange;
 	
 	private GameKit kitVote;
 	private Vote gameTime;
@@ -38,13 +36,12 @@ public class PlayerCard {
 	
 	public void reset() {
 		this.preElo = -1;
-		this.postElo = 0;
-		this.eloChange = 0;
 		this.kitVote = null;
 		this.gameTime = null;
 		this.weather = null;
 		this.chestVote = null;
 		this.modifier = null;
+		this.health = null;
 		this.uuid = null;
 	}
 
@@ -110,80 +107,49 @@ public class PlayerCard {
 		this.modifier = modifier;
 	}
 		
-	public int getPostElo() {
-		return this.postElo;
+	public int calculateEloChange() {
+		return calculateEloChange("hyt".equalsIgnoreCase(SkyWarsReloaded.getCfg().getEloMode()));
 	}
-	
-	public int getEloChange() {
-		return this.eloChange;
-	}
-	
-	public void calculateELO() {
-		if ("hyt".equalsIgnoreCase(SkyWarsReloaded.getCfg().getEloMode())) {
-			calculateHytELO();
-			return;
+
+	int calculateEloChange(boolean hyt) {
+		GameMap gameMap = tCard.getGameMap();
+		int players = gameMap.getPlayerCount();
+		if (gameMap.getTeamSize() != 1 || players <= 1 || uuid == null) {
+			return 0;
 		}
-	        int n = tCard.getGameMap().getPlayerCount();
-	        if (n <= 1) {
-	            this.postElo = this.preElo;
-	            return;
-	        }
-	        float K = 32 / (float)(n - 1);
-	        
-	            int curPlace = tCard.getPlace();
-	            int curELO   = preElo;
 
-	            for (TeamCard tCard: tCard.getGameMap().getTeamCards()) {
-	            	PlayerCard opponent = tCard.getPlayerCards().get(0);
-	                if (opponent.getUUID() != null && !opponent.getUUID().equals(uuid)) {
-	                    int opponentPlace = opponent.tCard.getPlace();
-	                    int opponentELO   = opponent.getPreElo();
-
-	                    float S;
-	                    if (curPlace < opponentPlace)
-	                        S = 1.0F;
-	                    else if (curPlace == opponentPlace)
-	                        S = 0.5F;
-	                    else
-	                        S = 0.0F;
-	                    
-	                    float EA = 1 / (1.0f + (float)Math.pow(10.0f, (opponentELO - curELO) / 400.0f));
-	                    
-	                    this.eloChange += Math.round(K * (S - EA));
-	                }
-	            }
-
-	            this.postElo = this.preElo + this.eloChange;
-	        }
-
-	private void calculateHytELO() {
-		int n = tCard.getGameMap().getPlayerCount();
-		if (n <= 1) { this.postElo = this.preElo; return; }
-		float K = 32F / (float)n;
-		int curPlace = tCard.getPlace();
-		int curELO = preElo;
+		float k = 32F / (hyt ? players : players - 1);
+		int place = tCard.getPlace();
 		float sum = 0;
-		for (TeamCard tCard2 : tCard.getGameMap().getTeamCards()) {
-			PlayerCard opponent = tCard2.getPlayerCards().get(0);
-			if (opponent.getUUID() == null || opponent.getUUID().equals(uuid)) continue;
-			float S;
-			if (curPlace < opponent.tCard.getPlace()) S = 1.0F;
-			else if (curPlace == opponent.tCard.getPlace()) S = 0.5F;
-			else S = 0.0F;
-			float EA = 1 / (1.0f + (float)Math.pow(18, (opponent.getPreElo() - curELO) / 4800.0f));
-			sum += K * (S - EA);
+		for (TeamCard team : gameMap.getTeamCards()) {
+			if (team.getPlayerCards().isEmpty()) {
+				continue;
+			}
+			PlayerCard opponent = team.getPlayerCards().get(0);
+			if (opponent.getUUID() == null || opponent.getUUID().equals(uuid)) {
+				continue;
+			}
+			int opponentPlace = team.getPlace();
+			float result = place < opponentPlace ? 1F : place == opponentPlace ? 0.5F : 0F;
+			long ratingDifference = (long) opponent.getPreElo() - preElo;
+			float expected = 1F / (1F + (float) Math.pow(hyt ? 18 : 10, ratingDifference / (hyt ? 4800F : 400F)));
+			float pairChange = k * (result - expected);
+			sum += hyt ? pairChange : Math.round(pairChange);
 		}
-		float delta = sum;
-		delta = (float)Math.round(delta);
-		if (delta > 0) delta *= 2.5F;
-		else if (delta < 0) {
-			if (preElo < 1800) delta *= 0.8F;
-			delta *= 1.3F;
+		if (!hyt) {
+			return (int) sum;
 		}
-		delta += (n - curPlace) * 2F;
-		if (curPlace == 1 && delta < 15F) delta = 15F;
-		this.eloChange = Math.round(delta);
-		this.postElo = this.preElo + this.eloChange;
+		float change = Math.round(sum);
+		if (change > 0) {
+			change *= 2.5F;
+		} else if (change < 0) {
+			if (preElo < 1800) {
+				change *= 0.8F;
+			}
+			change *= 1.3F;
+		}
+		change += (players - place) * 2F;
+		return Math.round(place == 1 ? Math.max(change, 15F) : change);
 	}
 
 	public UUID getUUID() {

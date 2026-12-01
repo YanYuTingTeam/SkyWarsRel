@@ -6,7 +6,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
-import org.bukkit.scheduler.BukkitRunnable;
 
 import com.walrusone.skywarsreloaded.SkyWarsReloaded;
 import com.walrusone.skywarsreloaded.commands.BaseCmd;
@@ -37,11 +36,15 @@ public class SetStatsCmd extends BaseCmd {
 		}
 		
 		if (swPlayer != null) {
+            PlayerStat pStat = PlayerStat.getPlayerStats(swPlayer);
+            if (pStat == null || !pStat.isInitialized()) {
+                sender.sendMessage(new Messaging.MessageFormatter().format("command.stats-loading"));
+                return true;
+            }
 		    String method = args[3];
 		    String stat = args[2];
 		    if (Util.get().isInteger(args[4])) {
-                PlayerStat pStat = PlayerStat.getPlayerStats(swPlayer);
-                if (pStat != null) {
+                if (pStat.isInitialized()) {
                     if (stat.equalsIgnoreCase("wins")) {
                         if (Util.get().isInteger(args[4])) {
                             if (method.equalsIgnoreCase("set") || method.equalsIgnoreCase("add") || method.equalsIgnoreCase("remove") ) {
@@ -49,12 +52,7 @@ public class SetStatsCmd extends BaseCmd {
                                 int currentValue = pStat.getWins();
                                 int newValue = getNewValue(method, currentValue, value);
                                 pStat.setWins(newValue);
-                                new BukkitRunnable() {
-                                	@Override
-                                	public void run() {
-                                		DataStorage.get().saveStats(pStat);
-                                	}
-                                }.runTaskAsynchronously(SkyWarsReloaded.get());
+                                DataStorage.get().saveStats(pStat);
                                 sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1])
                                         .setVariable("stat", stat).setVariable("amount", "" + newValue).format("command.setstat"));
                             } else {
@@ -70,12 +68,7 @@ public class SetStatsCmd extends BaseCmd {
                                 int currentValue = pStat.getLosses();
                                 int newValue = getNewValue(method, currentValue, value);
                                 pStat.setLosts(newValue);
-                                new BukkitRunnable() {
-                                	@Override
-                                	public void run() {
-                                		DataStorage.get().saveStats(pStat);
-                                	}
-                                }.runTaskAsynchronously(SkyWarsReloaded.get());
+                                DataStorage.get().saveStats(pStat);
                                 sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1])
                                         .setVariable("stat", stat).setVariable("amount", "" + newValue).format("command.setstat"));
                             } else {
@@ -91,12 +84,7 @@ public class SetStatsCmd extends BaseCmd {
                                 int currentValue = pStat.getKills();
                                 int newValue = getNewValue(method, currentValue, value);
                                 pStat.setKills(newValue);
-                                new BukkitRunnable() {
-                                	@Override
-                                	public void run() {
-                                		DataStorage.get().saveStats(pStat);
-                                	}
-                                }.runTaskAsynchronously(SkyWarsReloaded.get());
+                                DataStorage.get().saveStats(pStat);
                                 sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1])
                                         .setVariable("stat", stat).setVariable("amount", "" + newValue).format("command.setstat"));
                             } else {
@@ -112,12 +100,7 @@ public class SetStatsCmd extends BaseCmd {
                                 int currentValue = pStat.getDeaths();
                                 int newValue = getNewValue(method, currentValue, value);
                                 pStat.setDeaths(newValue);
-                                new BukkitRunnable() {
-                                	@Override
-                                	public void run() {
-                                		DataStorage.get().saveStats(pStat);
-                                	}
-                                }.runTaskAsynchronously(SkyWarsReloaded.get());
+                                DataStorage.get().saveStats(pStat);
                                 sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1])
                                         .setVariable("stat", stat).setVariable("amount", "" + newValue).format("command.setstat"));
                             } else {
@@ -129,18 +112,18 @@ public class SetStatsCmd extends BaseCmd {
                     } else if (stat.equalsIgnoreCase("elo")) {
                         if (Util.get().isInteger(args[4])) {
                             GameMap gMap = MatchManager.get().getPlayerMap(swPlayer);
-                            if (gMap == null) {
+                            if (gMap == null && !MatchManager.get().hasPendingRating(swPlayer)) {
                                 if (method.equalsIgnoreCase("set") || method.equalsIgnoreCase("add") || method.equalsIgnoreCase("remove") ) {
                                     int value = Integer.valueOf(args[4]);
                                     int currentValue = pStat.getElo();
-                                    int newValue = getNewValue(method, currentValue, value);
+                                    long newRating = getNewRating(method, currentValue, value);
+                                    if (newRating < Integer.MIN_VALUE || newRating > Integer.MAX_VALUE) {
+                                        sender.sendMessage(new Messaging.MessageFormatter().format("command.stats-out-of-range"));
+                                        return true;
+                                    }
+                                    int newValue = (int) newRating;
                                     pStat.setElo(newValue);
-                                    new BukkitRunnable() {
-                                    	@Override
-                                    	public void run() {
-                                    		DataStorage.get().saveStats(pStat);
-                                    	}
-                                    }.runTaskAsynchronously(SkyWarsReloaded.get());
+                                    DataStorage.get().saveStats(pStat);
                                     sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1])
                                             .setVariable("stat", stat).setVariable("amount", "" + newValue).format("command.setstat"));
                                 } else {
@@ -159,12 +142,7 @@ public class SetStatsCmd extends BaseCmd {
                                 int currentValue = pStat.getXp();
                                 int newValue = getNewValue(method, currentValue, value);
                                 pStat.setXp(newValue);
-                                new BukkitRunnable() {
-                                	@Override
-                                	public void run() {
-                                		DataStorage.get().saveStats(pStat);
-                                	}
-                                }.runTaskAsynchronously(SkyWarsReloaded.get());
+                                DataStorage.get().saveStats(pStat);
                                 if (SkyWarsReloaded.getCfg().displayPlayerExeperience()) {
                                     Util.get().setPlayerExperience(swPlayer, newValue);
                                 }
@@ -179,12 +157,7 @@ public class SetStatsCmd extends BaseCmd {
                     } else if (args[2].equalsIgnoreCase("pareffect")) {
                         if (ParticleEffectOption.getPlayerOptionByKey(args[3]) != null) {
                             pStat.setParticleEffect(args[3].toLowerCase());
-                            new BukkitRunnable() {
-                            	@Override
-                            	public void run() {
-                            		DataStorage.get().saveStats(pStat);
-                            	}
-                            }.runTaskAsynchronously(SkyWarsReloaded.get());
+                            DataStorage.get().saveStats(pStat);
                             sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1])
                                     .setVariable("stat", args[2]).setVariable("amount", args[3]).format("command.setstat"));
                         } else {
@@ -193,12 +166,7 @@ public class SetStatsCmd extends BaseCmd {
                     } else if (args[2].equalsIgnoreCase("proeffect")) {
                         if (ProjectileEffectOption.getPlayerOptionByKey(args[3]) != null) {
                             pStat.setProjectileEffect(args[3].toLowerCase());
-                            new BukkitRunnable() {
-                            	@Override
-                            	public void run() {
-                            		DataStorage.get().saveStats(pStat);
-                            	}
-                            }.runTaskAsynchronously(SkyWarsReloaded.get());
+                            DataStorage.get().saveStats(pStat);
                             sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1])
                                     .setVariable("stat", args[2]).setVariable("amount", args[3]).format("command.setstat"));
                         } else {
@@ -207,12 +175,7 @@ public class SetStatsCmd extends BaseCmd {
                     } else if (args[2].equalsIgnoreCase("glasscolor")) {
                         if (Util.get().getByteFromColor(args[3]) != -1) {
                             pStat.setGlassColor(args[3].toLowerCase());
-                            new BukkitRunnable() {
-                            	@Override
-                            	public void run() {
-                            		DataStorage.get().saveStats(pStat);
-                            	}
-                            }.runTaskAsynchronously(SkyWarsReloaded.get());
+                            DataStorage.get().saveStats(pStat);
                             sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1])
                                     .setVariable("stat", args[2]).setVariable("amount", args[3]).format("command.setstat"));
                         } else {
@@ -223,12 +186,7 @@ public class SetStatsCmd extends BaseCmd {
                             @SuppressWarnings("unused")
                             Sound sound = Sound.valueOf(args[3].toUpperCase());
                             pStat.setKillSound(args[3].toUpperCase());
-                            new BukkitRunnable() {
-                            	@Override
-                            	public void run() {
-                            		DataStorage.get().saveStats(pStat);
-                            	}
-                            }.runTaskAsynchronously(SkyWarsReloaded.get());
+                            DataStorage.get().saveStats(pStat);
                             sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1])
                                     .setVariable("stat", args[2]).setVariable("amount", args[3]).format("command.setstat"));
                         } catch (IllegalArgumentException e) {
@@ -239,12 +197,7 @@ public class SetStatsCmd extends BaseCmd {
                             @SuppressWarnings("unused")
                             Sound sound = Sound.valueOf(args[3].toUpperCase());
                             pStat.setWinSound(args[3].toUpperCase());
-                            new BukkitRunnable() {
-                            	@Override
-                            	public void run() {
-                            		DataStorage.get().saveStats(pStat);
-                            	}
-                            }.runTaskAsynchronously(SkyWarsReloaded.get());
+                            DataStorage.get().saveStats(pStat);
                             sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1])
                                     .setVariable("stat", args[2]).setVariable("amount", args[3]).format("command.setstat"));
                         } catch (IllegalArgumentException e) {
@@ -263,6 +216,13 @@ public class SetStatsCmd extends BaseCmd {
 
 		return true;
 	}
+
+    private long getNewRating(String method, int currentValue, int value) {
+        if (method.equalsIgnoreCase("set")) {
+            return value;
+        }
+        return method.equalsIgnoreCase("add") ? (long) currentValue + value : (long) currentValue - value;
+    }
 
     private int getNewValue(String method, int currentValue, int value) {
         if (method.equalsIgnoreCase("set")) {

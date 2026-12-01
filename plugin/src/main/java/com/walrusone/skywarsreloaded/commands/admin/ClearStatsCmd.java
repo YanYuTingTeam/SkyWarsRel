@@ -3,13 +3,16 @@ package com.walrusone.skywarsreloaded.commands.admin;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
-import org.bukkit.scheduler.BukkitRunnable;
+
+import java.util.UUID;
 
 import com.walrusone.skywarsreloaded.SkyWarsReloaded;
 import com.walrusone.skywarsreloaded.commands.BaseCmd;
 import com.walrusone.skywarsreloaded.database.DataStorage;
 import com.walrusone.skywarsreloaded.managers.PlayerStat;
+import com.walrusone.skywarsreloaded.managers.MatchManager;
 import com.walrusone.skywarsreloaded.utilities.Messaging;
 
 public class ClearStatsCmd extends BaseCmd { 
@@ -24,57 +27,60 @@ public class ClearStatsCmd extends BaseCmd {
 
 	@Override
 	public boolean run() {
-		Player swPlayer = null;
-		for (Player playerMatch: Bukkit.getOnlinePlayers()) {
-			if (ChatColor.stripColor(playerMatch.getName()).equalsIgnoreCase(ChatColor.stripColor(args[1]))) {
-				swPlayer = playerMatch;
+		final CommandSender caller = sender;
+		final String playerName = ChatColor.stripColor(args[1]);
+		for (Player online : Bukkit.getOnlinePlayers()) {
+			if (playerName.equalsIgnoreCase(ChatColor.stripColor(online.getName()))) {
+				clearOnline(caller, playerName, online);
+				return true;
 			}
 		}
-		
-		if (swPlayer != null) {
-			PlayerStat pStat = PlayerStat.getPlayerStats(swPlayer);
-			if (pStat != null) {
-				pStat.clear();
-                new BukkitRunnable() {
-                	@Override
-                	public void run() {
-                		DataStorage.get().saveStats(pStat);
-                	}
-                }.runTaskAsynchronously(SkyWarsReloaded.get());
-                sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1]).format("command.stats-cleared"));
-                return true;
-			}
-		} else {
-			new BukkitRunnable() {
-				@Override
-				public void run() {
-					OfflinePlayer offlinePlayer = null;
-					for (OfflinePlayer playerMatch: Bukkit.getOfflinePlayers()) {
-						if (ChatColor.stripColor(playerMatch.getName()).equalsIgnoreCase(ChatColor.stripColor(args[1]))) {
-							offlinePlayer = playerMatch;
-						}
-					}
-					if (offlinePlayer != null) {
-						final String uuid = offlinePlayer.getUniqueId().toString();
-						new BukkitRunnable() {
-							@Override
-							public void run() {
-									DataStorage.get().removePlayerData(uuid);
-									sender.sendMessage(new Messaging.MessageFormatter().setVariable("player", args[1]).format("command.stats-cleared"));
-							}
-						}.runTaskAsynchronously(SkyWarsReloaded.get());
-					} else {
-						new BukkitRunnable() {
-							@Override
-							public void run() {
-								sender.sendMessage(new Messaging.MessageFormatter().format("command.player-not-found"));
-							}
-						}.runTask(SkyWarsReloaded.get());
-					}
+
+		SkyWarsReloaded plugin = SkyWarsReloaded.get();
+		Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+			UUID matchedId = null;
+			for (OfflinePlayer offline : Bukkit.getOfflinePlayers()) {
+				if (playerName.equalsIgnoreCase(ChatColor.stripColor(offline.getName()))) {
+					matchedId = offline.getUniqueId();
+					break;
 				}
-			}.runTaskAsynchronously(SkyWarsReloaded.get());
-		}
+			}
+			final UUID id = matchedId;
+			Bukkit.getScheduler().runTask(plugin, () -> {
+				if (id == null) {
+					caller.sendMessage(new Messaging.MessageFormatter().format("command.player-not-found"));
+					return;
+				}
+				Player online = Bukkit.getPlayer(id);
+				if (online != null) {
+					clearOnline(caller, playerName, online);
+				} else {
+					PlayerStat.discardOfflineStats(id);
+					DataStorage.get().removePlayerData(id.toString(), cleared ->
+							sendResult(caller, playerName, cleared));
+				}
+			});
+		});
 		return true;
 	}
 
+	private void clearOnline(CommandSender caller, String playerName, Player online) {
+		PlayerStat stats = PlayerStat.getPlayerStats(online);
+		if (stats == null || !stats.isInitialized()) {
+			caller.sendMessage(new Messaging.MessageFormatter().format("command.stats-loading"));
+			return;
+		}
+		if (MatchManager.get().getPlayerMap(online) != null || MatchManager.get().hasPendingRating(online)) {
+			caller.sendMessage(new Messaging.MessageFormatter().format("error.elochange"));
+			return;
+		}
+		stats.clear();
+		DataStorage.get().saveStats(stats);
+		sendResult(caller, playerName, true);
+	}
+
+	private void sendResult(CommandSender caller, String playerName, boolean cleared) {
+		caller.sendMessage(new Messaging.MessageFormatter().setVariable("player", playerName)
+				.format(cleared ? "command.stats-cleared" : "command.stats-clear-failed"));
+	}
 }

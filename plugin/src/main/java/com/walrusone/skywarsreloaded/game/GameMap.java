@@ -18,7 +18,6 @@ import com.walrusone.skywarsreloaded.managers.MatchManager;
 import com.walrusone.skywarsreloaded.managers.PlayerStat;
 import com.walrusone.skywarsreloaded.managers.WorldManager;
 import com.walrusone.skywarsreloaded.menus.ArenaMenu;
-import com.walrusone.skywarsreloaded.menus.ArenasMenu;
 import com.walrusone.skywarsreloaded.menus.gameoptions.ChestOption;
 import com.walrusone.skywarsreloaded.menus.gameoptions.GameOption;
 import com.walrusone.skywarsreloaded.menus.gameoptions.HealthOption;
@@ -59,6 +58,7 @@ import javax.annotation.Nullable;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -66,11 +66,8 @@ import java.util.UUID;
 import java.util.ArrayList;
 
 public class GameMap {
- 
-        static {
-                new ArenasMenu();
-        }
-        private static ArrayList<GameMap> arenas;
+
+        private static final ArrayList<GameMap> arenas = new ArrayList<>();
 
         private ArrayList<Crate> crates = new ArrayList<>();
         private boolean forceStart;
@@ -86,6 +83,7 @@ public class GameMap {
     private int strikeCounter;
     private int nextStrike;
     private MatchState matchState;
+    private long round;
     private ArrayList<TeamCard> teamCards;
     private int teamSize;
 
@@ -154,8 +152,8 @@ public class GameMap {
         modifierOption = new ModifierOption(this, name + "modifier");
         gameboard = new GameBoard(this);
         if (legacy) {
-                        boolean loaded = loadWorldForScanning(name);
-                        if (loaded) {
+			World world = SkyWarsReloaded.getWM().loadWorldFromTemplate(name, World.Environment.NORMAL);
+			if (world != null) {
                                 ChunkIterator(false, null);
                                 saveArenaData();
                                 SkyWarsReloaded.getWM().deleteWorld(name);
@@ -174,14 +172,10 @@ public class GameMap {
     }
 
         public void scanWorld(boolean b, Player player) {
-        if (inEditing) {
+		editMap(this, player, () -> {
                         ChunkIterator(b, player);
                         saveArenaData();
-                } else {
-                        GameMap.editMap(this, player);
-                        ChunkIterator(b, player);
-                        saveArenaData();
-                }
+		});
         }
 
         public void checkSpectators() {
@@ -258,141 +252,102 @@ public class GameMap {
         /*Player Handling Methods*/
         
         public boolean addPlayers(@Nullable TeamCard teamToTry, final Player player) {
-                if (player == null || PatrolUtils.isPatrolling(player) || Util.get().isBusy(player.getUniqueId())) {
+                if (!canAddPlayer() || !canReservePlayer(player)) {
                         return false;
                 }
-                boolean result = false;
-                PlayerStat ps = PlayerStat.getPlayerStats(player.getUniqueId());
                 if (teamSize > 1) {
-                    teamCards.sort(new TeamCardComparator());
+                        teamCards.sort(new TeamCardComparator());
                 } else {
                         Collections.shuffle(teamCards);
                 }
-                if (ps != null && ps.isInitialized()) {
-                        TeamCard reserved = null;
-                        if (teamToTry == null) {
-                                for (TeamCard tCard: teamCards) {
-                                        if (tCard.getFullCount() > 0) {
-                                                reserved = tCard.sendReservation(player, ps);
-                                                break;
-                                        }
-                                }
-                        } else {
-                                if (teamToTry.getFullCount() > 0) {
-                                        reserved = teamToTry.sendReservation(player, ps);
-                                }
+                List<TeamCard> eligibleTeams = teamToTry == null ? teamCards : Collections.singletonList(teamToTry);
+                PlayerStat stat = PlayerStat.getPlayerStats(player.getUniqueId());
+                for (TeamCard team : eligibleTeams) {
+                        if (team.getGameMap() != this || team.sendReservation(player, stat) == null) {
+                                continue;
                         }
-                        if (reserved != null) {
-                                result = reserved.joinGame(player);
+                        if (!team.joinGame(player)) {
+                                team.removePlayer(player.getUniqueId());
+                                return false;
                         }
                         this.update();
                         gameboard.updateScoreboardVar(ScoreVar.PLAYERS);
+                        if (SkyWarsReloaded.getPartyListener() != null) {
+                                SkyWarsReloaded.getPartyListener().onPlayerJoinGame(player, this);
+                        }
+                        return true;
                 }
-        // PartyAPI: 当队长加入游戏时，自动拉入队伍成员
-        if (result && SkyWarsReloaded.getPartyListener() != null) {
-            SkyWarsReloaded.getPartyListener().onPlayerJoinGame(player, this);
+                return false;
         }
-        return result;
-    }
-        
+
         public boolean addPlayers(@Nullable TeamCard teamToTry, final Party party) {
-                for (UUID uuid : party.getMembers()) {
-                        if (PatrolUtils.isPatrolling(uuid)) return false;
+                if (!canAddParty(party) || party.getSize() == 0) {
+                        return false;
                 }
-                TeamCard team = null;
-                Map<TeamCard, ArrayList<Player>> players = new HashMap<>();
-                if (teamSize == 1) {
-                        Collections.shuffle(teamCards);
-                        for (UUID uuid: party.getMembers()) {
-                                Player player = Bukkit.getPlayer(uuid);
-                                if (Util.get().isBusy(uuid)) {
-                                        party.sendPartyMessage(new Messaging.MessageFormatter().setVariable("player", player.getName()).format("party.memberbusy"));
-                                } else {
-                                        PlayerStat ps = PlayerStat.getPlayerStats(uuid);
-                                        if (ps != null && player != null && ps.isInitialized()) {
-                                                for (TeamCard tCard: teamCards) {
-                                                        if (tCard.getFullCount() > 0) {
-                                                                TeamCard reserve = tCard.sendReservation(player, ps);
-                                                                this.update();
-                                                                gameboard.updateScoreboardVar(ScoreVar.PLAYERS);
-                                                                if (reserve != null) {
-                                                                    players.computeIfAbsent(reserve, k -> new ArrayList<>());
-                                                                        players.get(reserve).add(player);
-                                                                }
-                                                                break;
-                                                        }
-                                                }
-                                        }
+                List<Player> members = new ArrayList<>();
+                for (UUID uuid : party.getMembers()) {
+                        Player member = Bukkit.getPlayer(uuid);
+                        if (!canReservePlayer(member)) {
+                                if (member != null) {
+                                        party.sendPartyMessage(new Messaging.MessageFormatter()
+                                                .setVariable("player", member.getName()).format("party.memberbusy"));
                                 }
+                                return false;
                         }
-                } else {
-                        if (teamToTry == null) {
-                                teamCards.sort(new TeamCardComparator());
-                                for (TeamCard tCard: teamCards) {
-                                        if (tCard.getFullCount() >= party.getSize()) {
-                                                for (int i = 0; i < party.getSize(); i++) {
-                                                        Player player = Bukkit.getPlayer(party.getMembers().get(i));
-                                                        PlayerStat ps = PlayerStat.getPlayerStats(player.getUniqueId());
-                                                        if (ps != null && ps.isInitialized()) {
-                                                                TeamCard reserve = tCard.sendReservation(player, ps);
-                                                                if (reserve != null) {
-                                                                        players.computeIfAbsent(reserve, k -> new ArrayList<>()).add(player);
-                                                                }
-                                                                team = reserve;
-                                                        }
-                                                }
-                                                this.update();
-                                                gameboard.updateScoreboardVar(ScoreVar.PLAYERS);
-                                        }
-                                        if (team != null && players.get(team).size() == party.getSize()) {
-                                                break;
-                                        }
-                                }
-                        } else {
-                                if (teamToTry.getFullCount() >= party.getSize()) {
-                                        for (int i = 0; i < party.getSize(); i++) {
-                                                Player player = Bukkit.getPlayer(party.getMembers().get(i));
-                                                PlayerStat ps = PlayerStat.getPlayerStats(player.getUniqueId());
-                                                if (ps != null && ps.isInitialized()) {
-                                                        TeamCard reserve = teamToTry.sendReservation(player, ps);
-                                                        if (reserve != null) {
-                                                                players.computeIfAbsent(reserve, k -> new ArrayList<>()).add(player);
-                                                        }
-                                                        team = reserve;
-                                                }
-                                        }
-                                        this.update();
-                                        gameboard.updateScoreboardVar(ScoreVar.PLAYERS);
-                                }
-                        }
+                        members.add(member);
                 }
 
-                boolean result = false;
-                if (teamSize == 1 && players.size() == party.getSize()) {
-                        for (TeamCard tCard: players.keySet()) {
-                                result = tCard.joinGame(players.get(tCard).get(0));
-                        }
-                        this.update();
-                        gameboard.updateScoreboardVar(ScoreVar.PLAYERS);
-                        return result;
-                } else if (teamSize > 1 && team != null && players.get(team).size() == party.getSize()) {
-                        for (int i = 0; i < players.get(team).size(); i++) {
-                                result = team.joinGame(players.get(team).get(i));
-                        }
-                        this.update();
-                        gameboard.updateScoreboardVar(ScoreVar.PLAYERS);
-                        return result;
+                if (teamSize == 1) {
+                        Collections.shuffle(teamCards);
                 } else {
-                        for (ArrayList<Player> play: players.values()) {
-                                for (Player player: play) {
-                                        PlayerCard pCard = this.getPlayerCard(player);
-                                        pCard.reset();
+                        teamCards.sort(new TeamCardComparator());
+                }
+                List<TeamCard> eligibleTeams = teamSize == 1 || teamToTry == null
+                        ? teamCards : Collections.singletonList(teamToTry);
+                Map<Player, TeamCard> reservations = new LinkedHashMap<>();
+                for (TeamCard team : eligibleTeams) {
+                        if (team.getGameMap() != this || (teamSize > 1 && team.getFullCount() < members.size())) {
+                                continue;
+                        }
+                        if (teamSize == 1) {
+                                Player member = members.get(reservations.size());
+                                if (team.sendReservation(member, PlayerStat.getPlayerStats(member.getUniqueId())) != null) {
+                                        reservations.put(member, team);
+                                }
+                        } else {
+                                for (Player member : members) {
+                                        if (team.sendReservation(member, PlayerStat.getPlayerStats(member.getUniqueId())) == null) {
+                                                break;
+                                        }
+                                        reservations.put(member, team);
+                                }
+                                if (reservations.size() != members.size()) {
+                                        reservations.forEach((member, reservedTeam) -> reservedTeam.removePlayer(member.getUniqueId()));
+                                        reservations.clear();
                                 }
                         }
+                        if (reservations.size() == members.size()) {
+                                break;
+                        }
                 }
-        this.update();
+                if (reservations.size() != members.size() || !reservations.entrySet().stream()
+                        .allMatch(entry -> entry.getValue().joinGame(entry.getKey()))) {
+                        reservations.forEach((member, team) -> team.removePlayer(member.getUniqueId()));
+                        return false;
+                }
+                this.update();
                 gameboard.updateScoreboardVar(ScoreVar.PLAYERS);
-        return false;
+                return true;
+        }
+
+        private boolean canReservePlayer(Player player) {
+                return player != null && !PatrolUtils.isPatrolling(player)
+                        && !Util.get().isBusy(player.getUniqueId())
+                        && MatchManager.get().getPlayerMap(player) == null;
+        }
+
+        public boolean hasPendingJoins() {
+                return joinQueue.hasPendingPlayers();
         }
 
         public void removePlayer(final UUID uuid) {
@@ -412,13 +367,16 @@ public class GameMap {
     public ArrayList<Player> getAlivePlayers() {
         ArrayList<Player> alivePlayers = new ArrayList<>();
         for (TeamCard tCard: teamCards) {
-                for (PlayerCard pCard: tCard.getPlayerCards()) {
-                        if (pCard.getPlayer() != null) {
-                        if (!mapContainsDead(pCard.getPlayer().getUniqueId())) {
-                                alivePlayers.add(pCard.getPlayer());
-                        }
-                        }
+            for (PlayerCard card : tCard.getPlayerCards()) {
+                UUID uuid = card.getUUID();
+                if (uuid == null || tCard.getDead().contains(uuid)) {
+                    continue;
                 }
+                Player player = card.getPlayer();
+                if (player != null) {
+                    alivePlayers.add(player);
+                }
+            }
         }
         return alivePlayers;
     }
@@ -497,10 +455,6 @@ public class GameMap {
     
         /*Map Handling Methods*/
         
-    static {
-        GameMap.arenas = new ArrayList<>();
-    }
-        
         public static GameMap getMap(final String mapName) {
         shuffle();
         for (final GameMap map : GameMap.arenas) {
@@ -520,7 +474,9 @@ public class GameMap {
                 unregister(false);
                 File dataDirectory = new File (SkyWarsReloaded.get().getDataFolder(), "maps");
                 File target = new File (dataDirectory, name);
-                SkyWarsReloaded.getWM().deleteWorld(target);
+		if (!SkyWarsReloaded.getWM().deleteWorld(target)) {
+			return false;
+		}
 
         File mapDataDirectory = new File(SkyWarsReloaded.get().getDataFolder(), "mapsData");
         if (!mapDataDirectory.exists() && !mapDataDirectory.mkdirs()) {
@@ -752,21 +708,28 @@ public class GameMap {
         }
         
         public boolean registerMap() {
+                if (registered && mapReady) {
+                        return true;
+                }
                 if (inEditing) {
                         saveMap(null);
+                        if (inEditing) {
+                                return false;
+                        }
                 }
-        if (teamCards.size() > 1) {
+                if (teamCards.size() < 2) {
+                        registered = false;
+                        SkyWarsReloaded.get().getLogger().info("Could Not Register Map: " + name + " - Map must have at least 2 Spawn Points");
+                        return false;
+                }
                 registered = true;
+                saveArenaData();
                 gameboard = new GameBoard(this);
-            refreshMap();
-            SkyWarsReloaded.get().getLogger().info("Registered Map " + name + "!");
-        } else {
-                registered = false;
-                SkyWarsReloaded.get().getLogger().info("Could Not Register Map: " + name + " - Map must have at least 2 Spawn Points");
+                refreshMap();
+                SkyWarsReloaded.get().getLogger().info("Registered Map " + name + "!");
+                return true;
         }
-        return registered;
-        }
-        
+
         public void unregister(boolean save) {
         if (save) {
                         this.registered = false;
@@ -779,8 +742,10 @@ public class GameMap {
         }
         
         public void stopGameInProgress() {
+                round++;
+                mapReady = false;
                 this.matchState = MatchState.OFFLINE;
-                for (final UUID uuid: this.getSpectators()) {
+                for (final UUID uuid: new ArrayList<>(this.getSpectators())) {
                 final Player player = SkyWarsReloaded.get().getServer().getPlayer(uuid);
                 if (player != null) {
                         if (MatchManager.get().isInOtherGame(player, this)) {
@@ -799,36 +764,6 @@ public class GameMap {
                 }
         }
         SkyWarsReloaded.getWM().deleteWorld(this.getName());
-        }
-
-    private static boolean loadWorldForScanning(String name) {
-                File dataDirectory = SkyWarsReloaded.get().getDataFolder();
-                File maps = new File (dataDirectory, "maps");
-
-                String root = SkyWarsReloaded.get().getServer().getWorldContainer().getAbsolutePath();
-                File rootDirectory = new File(root);
-                WorldManager wm = SkyWarsReloaded.getWM();
-                File source = new File(maps, name);
-                File target = new File(rootDirectory, name);
-                wm.copyWorld(source, target);
-                boolean mapExists = false;
-                if(target.isDirectory()) {
-                        String[] list = target.list();
-                        if(list != null && list.length > 0) {
-                                mapExists = true;
-                        }
-                }
-                if (mapExists) {
-                        SkyWarsReloaded.getWM().deleteWorld(name);
-                }
-
-                wm.copyWorld(source, target);
-
-                boolean loaded = SkyWarsReloaded.getWM().loadWorld(name, World.Environment.NORMAL);
-                if(!loaded) {
-                        SkyWarsReloaded.get().getLogger().info("Could Not Load Map: " + name);
-                }
-                return loaded;
         }
 
         public static ArrayList<GameMap> getMaps() {
@@ -866,40 +801,27 @@ public class GameMap {
                 return sorted;
         }
 
-        private void loadMap() {
-                        WorldManager wm = SkyWarsReloaded.getWM();
-                        String mapName = name;
-                        boolean mapExists = false;
-                File dataDirectory = SkyWarsReloaded.get().getDataFolder();
-                        File maps = new File (dataDirectory, "maps");
-                        File source = new File(maps, name);
-                        String root = SkyWarsReloaded.get().getServer().getWorldContainer().getAbsolutePath();
-                        File rootDirectory = new File(root);
-                        File target = new File(rootDirectory, mapName);
-                        if(target.isDirectory()) {
-                            String[] list = target.list();
-                                if(list != null && list.length > 0) {
-                                        mapExists = true;
-                                }        
-                        }
-                        if (mapExists) {
-                                SkyWarsReloaded.getWM().deleteWorld(mapName);
-                        }
-                        
-                        wm.copyWorld(source, target);
-                        
-                        boolean loaded = SkyWarsReloaded.getWM().loadWorld(mapName, World.Environment.valueOf(environment));
-                        
-                        if (loaded) {
-                                World world = SkyWarsReloaded.get().getServer().getWorld(mapName);
-                            world.setSpawnLocation(2000, 0, 2000);
-                            if (SkyWarsReloaded.getCfg().borderEnabled()) {
-                                        WorldBorder wb = world.getWorldBorder();
-                                        wb.setCenter(teamCards.get(0).getSpawn().getX(), teamCards.get(0).getSpawn().getZ());
-                                        wb.setSize(SkyWarsReloaded.getCfg().getBorderSize());
-                                }
-                        cage.createSpawnPlatforms(this);
-                        }
+	private World loadMap() {
+		WorldManager wm = SkyWarsReloaded.getWM();
+		try {
+			World world = wm.loadWorldFromTemplate(name, World.Environment.valueOf(environment));
+			if (world == null) {
+				return null;
+			}
+			world.setSpawnLocation(2000, 0, 2000);
+			if (SkyWarsReloaded.getCfg().borderEnabled()) {
+				WorldBorder border = world.getWorldBorder();
+				CoordLoc spawn = teamCards.get(0).getSpawn();
+				border.setCenter(spawn.getX(), spawn.getZ());
+				border.setSize(SkyWarsReloaded.getCfg().getBorderSize());
+			}
+			cage.createSpawnPlatforms(this);
+			wm.clearFailure("prepare", name);
+			return world;
+		} catch (RuntimeException exception) {
+			wm.reportFailure("prepare", name, exception.getMessage());
+			return null;
+		}
         }
         
         private void ChunkIterator(boolean message, Player sender) {
@@ -945,65 +867,48 @@ public class GameMap {
         }
         
         public static void editMap(GameMap gMap, Player player) {
-        if (gMap.isRegistered()) {
+                editMap(gMap, player, () -> {});
+        }
+
+        private static void editMap(GameMap gMap, Player player, Runnable afterLoad) {
+                if (gMap.isRegistered()) {
                         gMap.unregister(true);
-                        new BukkitRunnable() {
-                                @Override
-                                public void run() {
-                                        startEdit(gMap, player);
+                        long editRound = gMap.round;
+                        Bukkit.getScheduler().runTaskLater(SkyWarsReloaded.get(), () -> {
+                                if (gMap.round == editRound && !gMap.isRegistered()) {
+                                        startEdit(gMap, player, afterLoad);
                                 }
-                        }.runTaskLater(SkyWarsReloaded.get(), 20);
+                        }, 20);
                 } else {
-                        startEdit(gMap, player);
+                        startEdit(gMap, player, afterLoad);
                 }
         }
 
-        private static void startEdit(GameMap gMap, Player player) {
+        private static void startEdit(GameMap gMap, Player player, Runnable afterLoad) {
+                if (!player.isOnline() || Bukkit.getPlayer(player.getUniqueId()) != player) {
+                        return;
+                }
                 String worldName = gMap.getName();
-                if (gMap.isEditing()) {
-                        boolean loaded = false;
-                        for (World world: SkyWarsReloaded.get().getServer().getWorlds()) {
-                                if (world.getName().equals(worldName)) {
-                                        loaded = true;
-                                }
-                        }
-                        if (!loaded) {
-                                loaded = loadWorld(worldName, gMap);
-                        }
-                        if (loaded) {
-                                prepareForEditor(player, gMap, worldName);
-                        }
-                } else {
-                        gMap.setEditing(true);
-                        boolean loaded = loadWorld(worldName, gMap);
-                        if (loaded) {
-                                prepareForEditor(player, gMap, worldName);
-                        } else {
-                                player.sendMessage(new Messaging.MessageFormatter().format("error.map-fail-load"));
-                        }
+                WorldManager wm = SkyWarsReloaded.getWM();
+                World world;
+                try {
+                        World.Environment environment = World.Environment.valueOf(gMap.environment);
+                        world = gMap.isEditing() ? wm.loadEditedWorld(worldName, environment)
+                                        : wm.loadWorldFromTemplate(worldName, environment);
+                } catch (IllegalArgumentException exception) {
+                        wm.reportFailure("open", worldName, exception.getMessage());
+                        world = null;
                 }
+                if (world == null) {
+                        player.sendMessage(new Messaging.MessageFormatter().format("error.map-fail-load"));
+                        return;
+                }
+                gMap.setEditing(true);
+                prepareForEditor(player, gMap, world);
+                afterLoad.run();
         }
 
-        private static boolean loadWorld(String worldName, GameMap gMap) {
-                File dataDirectory = new File(SkyWarsReloaded.get().getDataFolder(), "maps");
-                File source = new File(dataDirectory, worldName);
-                File target = new File(SkyWarsReloaded.get().getServer().getWorldContainer().getAbsolutePath(), worldName);
-                boolean mapExists = false;
-                if (target.isDirectory()) {
-                        String[] list = target.list();
-                        if (list != null && list.length > 0) {
-                                mapExists = true;
-                        }
-                }
-                if (mapExists) {
-                        SkyWarsReloaded.getWM().deleteWorld(worldName);
-                }
-                SkyWarsReloaded.getWM().copyWorld(source, target);
-                return SkyWarsReloaded.getWM().loadWorld(worldName, World.Environment.valueOf(gMap.environment));
-        }
-
-        private static void prepareForEditor(Player player, GameMap gMap, String worldName) {
-                World editWorld = SkyWarsReloaded.get().getServer().getWorld(worldName);
+        private static void prepareForEditor(Player player, GameMap gMap, World editWorld) {
                 editWorld.setAutoSave(true);
                 for (TeamCard tCard: gMap.getTeamCards()) {
                         if (tCard.getSpawn() != null) {
@@ -1014,14 +919,18 @@ public class GameMap {
                         editWorld.getBlockAt(cl.getX(), cl.getY(), cl.getZ()).setType(Material.EMERALD_BLOCK);
                 }
                 SkyWarsReloaded.get().getServer().getScheduler().scheduleSyncDelayedTask(SkyWarsReloaded.get(), () -> {
-                        player.teleport(new Location(editWorld, 0, 95, 0), TeleportCause.PLUGIN);
-                        player.setGameMode(GameMode.CREATIVE);
-                        player.setAllowFlight(true);
-                        player.setFlying(true);
+                        if (gMap.isEditing() && Bukkit.getWorld(editWorld.getName()) == editWorld
+                                        && player.isOnline() && Bukkit.getPlayer(player.getUniqueId()) == player
+                                        && player.teleport(new Location(editWorld, 0, 95, 0), TeleportCause.PLUGIN)) {
+                                player.setGameMode(GameMode.CREATIVE);
+                                player.setAllowFlight(true);
+                                player.setFlying(true);
+                        }
                 }, 20);
         }
 
         public void refreshMap() {
+                round++;
                 for (TeamCard tCard: teamCards) {
                         tCard.reset();
                 }
@@ -1050,30 +959,31 @@ public class GameMap {
                 gameboard.setRestartTimer(-1);
                 this.mapReady = false;
                 this.matchState = MatchState.OFFLINE;
-                SkyWarsReloaded.getWM().deleteWorld(name);
-                final GameMap gMap = this;
-                if (SkyWarsReloaded.get().isEnabled()) {
-                        new BukkitRunnable() {
-                                @Override
-                                public void run() {
-                                        gMap.loadMap();
-                                        World world = SkyWarsReloaded.get().getServer().getWorld(gMap.name);
-                                        if (world == null) return;
-                                        new BukkitRunnable() {
-                                                @Override
-                                                public void run() {
-                                                        World w = SkyWarsReloaded.get().getServer().getWorld(gMap.name);
-                                                        if (w == null) return;
-                                                        gMap.mapReady = true;
-                                                        gMap.matchState = MatchState.WAITINGSTART;
-                                                        gMap.gameboard.updateScoreboard();
-                                                        MatchManager.get().start(gMap);
-                                                        gMap.update();
-                                                }
-                                        }.runTaskLater(SkyWarsReloaded.get(), 40);
-                                }
-                        }.runTaskLater(SkyWarsReloaded.get(), 10);
+                if (!SkyWarsReloaded.get().isEnabled()) {
+                        return;
                 }
+                long reloadRound = round;
+                new BukkitRunnable() {
+                        private World loadedWorld;
+
+                        @Override
+                        public void run() {
+                                if (round != reloadRound || !registered || inEditing) {
+                                        cancel();
+                                        return;
+                                }
+                                if (loadedWorld == null || Bukkit.getWorld(name) != loadedWorld) {
+                                        loadedWorld = loadMap();
+                                        return;
+                                }
+                                cancel();
+                                mapReady = true;
+                                matchState = MatchState.WAITINGSTART;
+                                gameboard.updateScoreboard();
+                                MatchManager.get().start(GameMap.this);
+                                update();
+                        }
+                }.runTaskTimer(SkyWarsReloaded.get(), 10, 40);
         }
         
         /*Inventories*/
@@ -1207,6 +1117,10 @@ public class GameMap {
     public MatchState getMatchState() {
         return this.matchState;
     }
+
+    public long getRound() {
+        return round;
+    }
     
     public void setMatchState(final MatchState state) {
         this.matchState = state;
@@ -1216,7 +1130,7 @@ public class GameMap {
         int count = 0;
         for (TeamCard tCard: teamCards) {
                 for (PlayerCard pCard: tCard.getPlayerCards()) {
-                        if (pCard.getPreElo() != -1) {
+                        if (pCard.getUUID() != null) {
                                 count++;
                         }
                 }
@@ -1307,11 +1221,14 @@ public class GameMap {
         }
         
         public PlayerCard getPlayerCard(Player player) {
-                for (TeamCard tCard: teamCards) {
-                        for (PlayerCard pCard: tCard.getPlayerCards()) {
-                                if (pCard.getPlayer() != null && pCard.getPlayer().equals(player)) {
-                                        return pCard;
-                                }
+                if (player == null) {
+                        return null;
+                }
+                UUID uuid = player.getUniqueId();
+                for (TeamCard team : teamCards) {
+                        PlayerCard card = team.containsPlayer(uuid);
+                        if (card != null) {
+                                return card;
                         }
                 }
                 return null;
@@ -1619,32 +1536,33 @@ public class GameMap {
                 return spectateSpawn;
         }
 
-        public void saveMap(Player mess) {
-        boolean success = false;
-                Location respawn = SkyWarsReloaded.getCfg().getSpawn();
-                World editWorld = SkyWarsReloaded.get().getServer().getWorld(name);
-                if (editWorld != null) {
-                        for (Player player: editWorld.getPlayers()) {
-                                player.teleport(respawn, TeleportCause.PLUGIN);
+        public void saveMap(Player editor) {
+                if (!inEditing) {
+                        if (editor != null) {
+                                editor.sendMessage(new Messaging.MessageFormatter().setVariable("mapname", name).format("error.map-not-in-edit"));
                         }
-                        SkyWarsReloaded.get().getServer().unloadWorld(editWorld, true);
-                        File dataDirectory = new File (SkyWarsReloaded.get().getDataFolder(), "maps");
-                        File target = new File (dataDirectory, name);
-                        SkyWarsReloaded.getWM().deleteWorld(target);
-                        File source = new File (SkyWarsReloaded.get().getServer().getWorldContainer().getAbsolutePath(), name);
-                        SkyWarsReloaded.getWM().copyWorld(source, target);
-                        if (mess != null) {
-                                mess.sendMessage(new Messaging.MessageFormatter().setVariable("mapname", name).format("maps.saved"));
-                                mess.sendMessage(new Messaging.MessageFormatter().format("maps.register-reminder"));
-                        }
-                        SkyWarsReloaded.getWM().deleteWorld(source);
-                        saveArenaData();
-                        inEditing = false;
-                        success = true;
+                        return;
                 }
-
-                if (mess != null && !success) {
-                        mess.sendMessage(new Messaging.MessageFormatter().setVariable("mapname", name).format("error.map-not-in-edit"));
+                World editWorld = Bukkit.getWorld(name);
+                Location spawn = SkyWarsReloaded.getCfg().getSpawn();
+                if (editWorld != null && spawn != null) {
+                        for (Player player : editWorld.getPlayers()) {
+                                player.teleport(spawn, TeleportCause.PLUGIN);
+                        }
+                }
+                WorldManager wm = SkyWarsReloaded.getWM();
+                if (!wm.unloadWorld(name, true) || !wm.saveWorldTemplate(name)) {
+                        if (editor != null) {
+                                editor.sendMessage(new Messaging.MessageFormatter().format("error.map-fail-save"));
+                        }
+                        return;
+                }
+                wm.deleteWorld(name);
+                inEditing = false;
+                saveArenaData();
+                if (editor != null) {
+                        editor.sendMessage(new Messaging.MessageFormatter().setVariable("mapname", name).format("maps.saved"));
+                        editor.sendMessage(new Messaging.MessageFormatter().format("maps.register-reminder"));
                 }
         }
 

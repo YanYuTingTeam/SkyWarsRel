@@ -4,14 +4,12 @@ import com.walrusone.skywarsreloaded.SkyWarsReloaded;
 import com.walrusone.skywarsreloaded.enums.GameType;
 import com.walrusone.skywarsreloaded.enums.MatchState;
 import com.walrusone.skywarsreloaded.game.GameMap;
-import com.walrusone.skywarsreloaded.game.TeamCard;
 import com.walrusone.skywarsreloaded.managers.MatchManager;
+import com.walrusone.skywarsreloaded.managers.PlayerStat;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,20 +19,20 @@ public class MatchUtils {
 
     private static final Map<UUID, String> pendingPlayers = new ConcurrentHashMap<>();
     private static final Map<UUID, BukkitTask> pendingTasks = new ConcurrentHashMap<>();
-    private static final long PENDING_TIMEOUT_TICKS = 100L; // 5 seconds
+    private static final long PENDING_TIMEOUT_TICKS = 100L;
 
-    /**
-     * 处理来自 BungeeCord 的 serverinvite 消息
-     * 消息格式: playerUUID,inviterUUID
-     */
+    /** BungeeCord serverinvite payload: playerUUID,inviterUUID. */
     public static void handleProxyChannelMessage(String message) {
+        if (!Bukkit.isPrimaryThread()) {
+            Bukkit.getScheduler().runTask(SkyWarsReloaded.get(), () -> handleProxyChannelMessage(message));
+            return;
+        }
         Logger logger = SkyWarsReloaded.get().getLogger();
         String[] parts = message.split(",", -1);
         if (parts.length < 2) {
             logger.warning("MatchUtils > Proxy 消息格式错误: " + message);
             return;
         }
-        logger.info("MatchUtils > 解析Proxy消息: " + message);
 
         UUID playerUUID;
         UUID inviterUUID;
@@ -46,39 +44,17 @@ public class MatchUtils {
             return;
         }
 
-        // 查找邀请者所在的游戏
-        GameMap targetGame = null;
         Player inviter = Bukkit.getPlayer(inviterUUID);
-        if (inviter != null) {
-            targetGame = MatchManager.get().getPlayerMap(inviter);
-        }
-
-        // 如果邀请者不在游戏中，找一个最佳可用房间
-        if (targetGame == null || targetGame.getMatchState() == MatchState.OFFLINE) {
-            targetGame = getBestArena();
-        }
-        if (targetGame == null) {
-            logger.info("MatchUtils > 没有可用的游戏房间");
-            return;
-        }
-
-        logger.info("MatchUtils > 尝试将玩家 " + playerUUID + " 加入游戏: " + targetGame.getName());
-
-        Player player = Bukkit.getPlayer(playerUUID);
-        if (player != null && player.isOnline()) {
-            // 玩家已在线，直接加入
-            transferPlayer(player, targetGame);
-        } else {
-            // 玩家不在线，添加到待处理列表
-            addPendingPlayer(playerUUID, targetGame.getName());
-        }
+        GameMap targetGame = inviter == null ? null : MatchManager.get().getPlayerMap(inviter);
+        queueInvite(playerUUID, targetGame == null ? "" : targetGame.getName());
     }
 
-    /**
-     * 处理来自大厅的 Redis 匹配消息（如果需要的话）
-     * 消息格式: playerUUID,mode,arenaName
-     */
+    /** Redis match payload: playerUUID,mode,arenaName. */
     public static void handleRedisMessage(String message) {
+        if (!Bukkit.isPrimaryThread()) {
+            Bukkit.getScheduler().runTask(SkyWarsReloaded.get(), () -> handleRedisMessage(message));
+            return;
+        }
         Logger logger = SkyWarsReloaded.get().getLogger();
         String[] parts = message.split(",", -1);
         if (parts.length < 3) {
@@ -93,88 +69,75 @@ public class MatchUtils {
             logger.warning("MatchUtils > UUID 格式错误: " + message);
             return;
         }
+        queueInvite(playerUUID, parts[2].trim());
+    }
 
-        String arenaName = parts[2].trim();
-        logger.info("MatchUtils > 解析Redis消息: " + message);
-
-        if (!arenaName.isEmpty()) {
-            addPendingPlayer(playerUUID, arenaName);
+    private static void queueInvite(UUID playerId, String arenaName) {
+        addPendingPlayer(playerId, arenaName);
+        Player player = Bukkit.getPlayer(playerId);
+        if (player != null && player.isOnline()) {
+            Bukkit.getScheduler().runTaskLater(SkyWarsReloaded.get(), () -> handlePendingPlayer(player), 2L);
         }
+    }
 
-        Player player = Bukkit.getPlayer(playerUUID);
-        if (player == null || !player.isOnline()) return;
-
-        GameMap targetGame = null;
-        if (!arenaName.isEmpty()) {
-            targetGame = GameMap.getMap(arenaName);
+    public static void handlePendingPlayer(Player player) {
+        UUID uuid = player.getUniqueId();
+        if (!player.isOnline() || Bukkit.getPlayer(uuid) != player) {
+            return;
         }
-        if (targetGame == null || !targetGame.isRegistered() || targetGame.getMatchState() != MatchState.WAITINGSTART) {
+        PlayerStat stats = PlayerStat.getPlayerStats(uuid);
+        if (stats == null || !stats.isInitialized()) {
+            return;
+        }
+        String arenaName = consumePendingPlayer(uuid);
+        if (arenaName == null || PatrolUtils.isPatrolling(player)) {
+            return;
+        }
+        GameMap targetGame = arenaName.isEmpty() ? null : GameMap.getMap(arenaName);
+        if (targetGame != null && targetGame == MatchManager.get().getPlayerMap(player)) {
+            return;
+        }
+        if (targetGame == null || !targetGame.canAddPlayer()) {
             targetGame = getBestArena();
         }
-        if (targetGame == null) return;
-
         transferPlayer(player, targetGame);
     }
 
-    /**
-     * 将玩家转移到指定游戏
-     */
     public static void transferPlayer(Player player, GameMap targetGame) {
-        if (player == null || !player.isOnline()) return;
-        if (targetGame == null) return;
-
+        if (player == null || !player.isOnline() || player.isDead() || targetGame == null || !targetGame.canAddPlayer()) {
+            return;
+        }
         if (PatrolUtils.isPatrolling(player)) {
             SkyWarsReloaded.get().getLogger().info("MatchUtils > 玩家处于巡查模式, 跳过匹配: " + player.getName());
             return;
         }
 
-        // 检查玩家是否已经在其他游戏中
-        GameMap currentGame = MatchManager.get().getPlayerMap(player);
+        MatchManager matches = MatchManager.get();
+        GameMap currentGame = matches.getPlayerMap(player);
         if (currentGame != null) {
-            // 已经在一个游戏中，先离开
-            MatchManager.get().playerLeave(player, null, true, false, false);
-        }
-
-        // 检查是否在旁观
-        if (MatchManager.get().isSpectating(player)) {
-            MatchManager.get().removeSpectator(player);
-        }
-
-        // 加入新游戏
-        if (targetGame.canAddPlayer()) {
-            boolean joined = targetGame.addPlayers(null, player);
-            if (joined) {
-                SkyWarsReloaded.get().getLogger().info("MatchUtils > 玩家 " + player.getName() + " 已加入游戏: " + targetGame.getName());
-            } else {
-                SkyWarsReloaded.get().getLogger().info("MatchUtils > 玩家 " + player.getName() + " 加入游戏失败: " + targetGame.getName());
+            if (currentGame == targetGame || currentGame.getMatchState() != MatchState.WAITINGSTART) {
+                return;
             }
+            matches.playerLeave(player, null, true, false, false, true);
+        }
+        if (matches.isSpectating(player)) {
+            matches.removeSpectator(player, true);
+        }
+
+        if (targetGame.addPlayers(null, player)) {
+            SkyWarsReloaded.get().getLogger().info("MatchUtils > 玩家 " + player.getName() + " 已加入游戏: " + targetGame.getName());
         } else {
-            SkyWarsReloaded.get().getLogger().info("MatchUtils > 游戏已满: " + targetGame.getName());
+            SkyWarsReloaded.get().getLogger().info("MatchUtils > 玩家 " + player.getName() + " 加入游戏失败: " + targetGame.getName());
         }
     }
 
-    /**
-     * 获取最佳可用竞技场（人数最多的等待中的房间）
-     */
     public static GameMap getBestArena() {
-        ArrayList<GameMap> games = GameMap.getPlayableArenas(GameType.ALL);
         GameMap best = null;
         int maxPlayers = -1;
-        for (GameMap gameMap : games) {
-            if (gameMap.getMatchState() == MatchState.WAITINGSTART && gameMap.canAddPlayer()) {
-                int count = gameMap.getPlayerCount();
-                if (count > maxPlayers) {
-                    maxPlayers = count;
-                    best = gameMap;
-                }
-            }
-        }
-        // 如果没有等待中的房间，返回任意可加入的
-        if (best == null) {
-            for (GameMap gameMap : games) {
-                if (gameMap.canAddPlayer()) {
-                    return gameMap;
-                }
+        for (GameMap gameMap : GameMap.getPlayableArenas(GameType.ALL)) {
+            if (gameMap.canAddPlayer() && gameMap.getPlayerCount() > maxPlayers) {
+                maxPlayers = gameMap.getPlayerCount();
+                best = gameMap;
             }
         }
         return best;
