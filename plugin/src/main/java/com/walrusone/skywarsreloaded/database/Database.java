@@ -4,13 +4,13 @@ import java.io.IOException;
 import java.net.URL;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 
 import com.google.common.base.Charsets;
 import com.google.common.io.Resources;
 import com.walrusone.skywarsreloaded.SkyWarsReloaded;
+import com.walrusone.skywarsreloaded.managers.PlayerStat;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
@@ -139,92 +139,16 @@ public class Database {
 	        }
 	    }
 	    
-	    boolean doesPlayerExist(String fId) throws SQLException {
-	        int count = 0;
-	        Connection connection = null;
-	        PreparedStatement preparedStatement = null;
-	        ResultSet resultSet = null;
-
-	        try {
-	            connection = dataSource.getConnection();
-	            String query = "SELECT Count(`player_id`) FROM `sw_player` WHERE `uuid` = ? LIMIT 1;";
-	            preparedStatement = connection.prepareStatement(query);
-	            preparedStatement.setString(1, fId);
-	            resultSet = preparedStatement.executeQuery();
-
-	            if (resultSet.next()) {
-	                count = resultSet.getInt(1);
-	            }
-
-	        } catch (final SQLException sqlException) {
-	            sqlException.printStackTrace();
-	            throw sqlException;
-
-	        } finally {
-	            if (resultSet != null) {
-	                try {
-	                    resultSet.close();
-	                } catch (final SQLException ignored) {
-	                }
-	            }
-
-	            if (preparedStatement != null) {
-	                try {
-	                    preparedStatement.close();
-	                } catch (final SQLException ignored) {
-	                }
-	            }
-
-	            if (connection != null) {
-	                try {
-	                    connection.close();
-	                } catch (final SQLException ignored) {
-	                }
-	            }
-	        }
-
-	        return count > 0;
-	    }
-
-	    void createNewPlayer(String fId, String name) throws SQLException {
-	        Connection connection = null;
-	        PreparedStatement preparedStatement = null;
-
-	        try {
-	            connection = dataSource.getConnection();
-	            String query = "INSERT INTO `sw_player` (`player_id`, `uuid`, `player_name`, `wins`, `losses`, `kills`, `deaths`, `elo`, `xp`, `runcount`, " +
-							"`pareffect`, `proeffect`, `glasscolor`, `killsound`, `winsound`, `taunt`) VALUES (NULL, ?, ?, 0, 0, 0, 0, 1500, 0, 0, ?, ?, ?, ?, ?, ?);";
-	            preparedStatement = connection.prepareStatement(query);
-	            preparedStatement.setString(1, fId);
-	            preparedStatement.setString(2, name);
-	            preparedStatement.setString(3, "none");
-	            preparedStatement.setString(4, "none");
-	            preparedStatement.setString(5, "none");
-	            preparedStatement.setString(6, "none");
-	            preparedStatement.setString(7, "none");
-	            preparedStatement.setString(8, "none");
-	            
-	            preparedStatement.executeUpdate();
-
-	        } catch (final SQLException sqlException) {
-	            sqlException.printStackTrace();
-	            throw sqlException;
-
-	        } finally {
-	            if (preparedStatement != null) {
-	                try {
-	                    preparedStatement.close();
-	                } catch (final SQLException ignored) {
-	                }
-	            }
-
-	            if (connection != null) {
-	                try {
-	                    connection.close();
-	                } catch (final SQLException ignored) {
-	                }
-	            }
+	    void createNewPlayer(Connection connection, String uuid, String name) throws SQLException {
+	        String query = "INSERT INTO `sw_player` (`uuid`, `player_name`, `wins`, `losses`, `kills`, `deaths`, "
+	                + "`elo`, `xp`, `runcount`, `pareffect`, `proeffect`, `glasscolor`, `killsound`, `winsound`, `taunt`) "
+	                + "VALUES (?, ?, 0, 0, 0, 0, ?, 0, 0, 'none', 'none', 'none', 'none', 'none', 'none') "
+	                + "ON DUPLICATE KEY UPDATE `uuid` = `uuid`;";
+	        try (PreparedStatement statement = connection.prepareStatement(query)) {
+	            statement.setString(1, uuid);
+	            statement.setString(2, name);
+	            statement.setInt(3, PlayerStat.STARTING_ELO);
+	            statement.executeUpdate();
 	        }
 	    }
-	    
 }

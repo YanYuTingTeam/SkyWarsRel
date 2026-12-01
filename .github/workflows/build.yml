@@ -14,8 +14,9 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
           cache: maven
-      - run: mvn clean package -DskipTests
+      - run: mvn -B clean verify
       - uses: actions/upload-artifact@v4
         with:
           name: built-jar
-          path: target/*.jar
+          path: plugin/target/skywarsreloaded-plugin-*.jar
+          if-no-files-found: error

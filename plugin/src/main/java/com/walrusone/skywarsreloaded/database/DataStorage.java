@@ -2,8 +2,6 @@ package com.walrusone.skywarsreloaded.database;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.Reader;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -14,6 +12,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -24,10 +23,14 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import org.bukkit.Bukkit;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.scheduler.BukkitRunnable;
 
 import com.walrusone.skywarsreloaded.enums.LeaderType;
@@ -39,8 +42,11 @@ public class DataStorage {
 	private static DataStorage instance;
 
 	private final ConcurrentHashMap<UUID, PendingWrite> dirtyQueue = new ConcurrentHashMap<>();
-	private final ConcurrentHashMap<UUID, Boolean> loadRetryScheduled = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<UUID, PendingWrite> yamlQueue = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<PlayerStat, Long> loadsInProgress = new ConcurrentHashMap<>();
+	private final AtomicBoolean flushQueued = new AtomicBoolean();
 	private final AtomicBoolean retryScheduled = new AtomicBoolean();
+	private volatile long loadRevision;
 	private final ExecutorService flushExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
 		@Override
 		public Thread newThread(Runnable task) {
@@ -50,6 +56,17 @@ public class DataStorage {
 		}
 	});
 	private final File pendingWritesFile;
+	private final Object pendingWritesLock = new Object();
+	private boolean canWritePendingFile = true;
+
+	static final class RatingWrite {
+		private final int value;
+		private volatile boolean committed;
+
+		RatingWrite(int value) {
+			this.value = value;
+		}
+	}
 
 	static class PendingWrite {
 		UUID uuid;
@@ -58,7 +75,8 @@ public class DataStorage {
 		int losses;
 		int kills;
 		int deaths;
-		int elo;
+		Integer elo;
+		RatingWrite ratingWrite;
 		int xp;
 		int runcount;
 		String pareffect;
@@ -67,7 +85,13 @@ public class DataStorage {
 		String killsound;
 		String winsound;
 		String taunt;
-		boolean initialized;
+
+		Integer pendingElo() {
+			if (ratingWrite == null || ratingWrite.committed) {
+				return null;
+			}
+			return ratingWrite.value;
+		}
 	}
 
 	private DataStorage() {
@@ -77,7 +101,7 @@ public class DataStorage {
 		}
 	}
 	
-    public static DataStorage get() {
+    public static synchronized DataStorage get() {
         if (DataStorage.instance == null) {
             DataStorage.instance = new DataStorage();
         }
@@ -85,14 +109,16 @@ public class DataStorage {
     }
 
 	public void flushQueue() {
-		if (dirtyQueue.isEmpty() || !SkyWarsReloaded.get().serverLoaded()
-				|| !SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
+		boolean sqlEnabled = SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled");
+		if (!hasPendingWrites(sqlEnabled) || !SkyWarsReloaded.get().serverLoaded()
+				|| !flushQueued.compareAndSet(false, true)) {
 			return;
 		}
 		flushExecutor.execute(new Runnable() {
 			@Override
 			public void run() {
-				flushPendingWrites();
+				flushQueued.set(false);
+				flushWrites(sqlEnabled);
 			}
 		});
 	}
@@ -106,13 +132,11 @@ public class DataStorage {
 	}
 
 	public boolean flushQueueAndWait(long timeout, TimeUnit unit) {
-		if (!SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
-			return true;
-		}
+		boolean sqlEnabled = SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled");
 		Future<?> flush = flushExecutor.submit(new Runnable() {
 			@Override
 			public void run() {
-				flushPendingWrites();
+				flushWrites(sqlEnabled);
 			}
 		});
 		try {
@@ -124,13 +148,14 @@ public class DataStorage {
 			SkyWarsReloaded.get().getLogger().severe("Failed to flush player stats before database shutdown: " + e.getCause());
 			return false;
 		} catch (TimeoutException e) {
-			SkyWarsReloaded.get().getLogger().warning("Timed out while flushing player stats; " + dirtyQueue.size() + " player record(s) remain queued");
+			SkyWarsReloaded.get().getLogger().warning("Timed out while flushing player stats; "
+					+ (dirtyQueue.size() + yamlQueue.size()) + " player record(s) remain queued");
 			return false;
 		}
-		if (!dirtyQueue.isEmpty()) {
-			SkyWarsReloaded.get().getLogger().warning("Could not persist " + dirtyQueue.size() + " player record(s); they remain queued");
+		if (hasPendingWrites(sqlEnabled)) {
+			SkyWarsReloaded.get().getLogger().warning("Some player records could not be saved and remain queued");
 		}
-		return dirtyQueue.isEmpty();
+		return !hasPendingWrites(sqlEnabled);
 	}
 
 	public boolean awaitWriterIdle(long timeout, TimeUnit unit) {
@@ -154,6 +179,34 @@ public class DataStorage {
 		}
 	}
 
+	public void stopWriter() {
+		flushExecutor.shutdown();
+	}
+
+	public void invalidateScheduledLoads() {
+		loadRevision++;
+		loadsInProgress.clear();
+		retryScheduled.set(false);
+	}
+
+	private boolean hasPendingWrites(boolean sqlEnabled) {
+		return !yamlQueue.isEmpty() || (sqlEnabled && !dirtyQueue.isEmpty());
+	}
+
+	private void flushWrites(boolean sqlEnabled) {
+		if (sqlEnabled) {
+			flushPendingWrites();
+		}
+		for (Map.Entry<UUID, PendingWrite> entry : new ArrayList<>(yamlQueue.entrySet())) {
+			if (saveYamlStats(entry.getValue())) {
+				yamlQueue.remove(entry.getKey(), entry.getValue());
+			}
+		}
+		if (hasPendingWrites(sqlEnabled)) {
+			scheduleFlushRetry();
+		}
+	}
+
 	private void flushPendingWrites() {
 		if (dirtyQueue.isEmpty()) {
 			deletePendingWritesFile();
@@ -162,39 +215,20 @@ public class DataStorage {
 		Database database = SkyWarsReloaded.getDb();
 		if (database == null) {
 			SkyWarsReloaded.get().getLogger().warning("Database not ready, keeping " + dirtyQueue.size() + " queued player record(s)");
-			scheduleFlushRetry();
+			persistPendingWrites();
 			return;
 		}
 		String query = "INSERT INTO `sw_player` (`uuid`, `player_name`, `wins`, `losses`, `kills`, `deaths`, `elo`, `xp`, `runcount`, `pareffect`, `proeffect`, `glasscolor`, `killsound`, `winsound`, `taunt`) " +
 				"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE `player_name` = VALUES(`player_name`), `wins` = VALUES(`wins`), " +
-				"`losses` = VALUES(`losses`), `kills` = VALUES(`kills`), `deaths` = VALUES(`deaths`), `elo` = VALUES(`elo`), `xp` = VALUES(`xp`), " +
+				"`losses` = VALUES(`losses`), `kills` = VALUES(`kills`), `deaths` = VALUES(`deaths`), `elo` = IF(?, VALUES(`elo`), `elo`), `xp` = VALUES(`xp`), " +
 				"`runcount` = VALUES(`runcount`), `pareffect` = VALUES(`pareffect`), `proeffect` = VALUES(`proeffect`), `glasscolor` = VALUES(`glasscolor`), " +
 				"`killsound` = VALUES(`killsound`), `winsound` = VALUES(`winsound`), `taunt` = VALUES(`taunt`);";
 		try (Connection connection = database.getConnection();
 				PreparedStatement preparedStatement = connection.prepareStatement(query)) {
 			for (Map.Entry<UUID, PendingWrite> entry : new ArrayList<>(dirtyQueue.entrySet())) {
 				PendingWrite write = entry.getValue();
-				if (write == null || !write.initialized) {
-					dirtyQueue.remove(entry.getKey(), write);
-					continue;
-				}
 				try {
-				preparedStatement.setString(1, write.uuid.toString());
-				preparedStatement.setString(2, write.playerName);
-				preparedStatement.setInt(3, write.wins);
-				preparedStatement.setInt(4, write.losses);
-				preparedStatement.setInt(5, write.kills);
-				preparedStatement.setInt(6, write.deaths);
-				preparedStatement.setInt(7, write.elo);
-				preparedStatement.setInt(8, write.xp);
-				preparedStatement.setInt(9, write.runcount);
-				preparedStatement.setString(10, write.pareffect);
-				preparedStatement.setString(11, write.proeffect);
-				preparedStatement.setString(12, write.glasscolor);
-				preparedStatement.setString(13, write.killsound);
-				preparedStatement.setString(14, write.winsound);
-				preparedStatement.setString(15, write.taunt);
-				preparedStatement.executeUpdate();
+					writeSqlStats(preparedStatement, write);
 					dirtyQueue.remove(entry.getKey(), write);
 				} catch (SQLException sqlException) {
 					SkyWarsReloaded.get().getLogger().warning("flushQueue failed for " + entry.getKey() + ": " + sqlException.getMessage());
@@ -204,9 +238,33 @@ public class DataStorage {
 			SkyWarsReloaded.get().getLogger().warning("Could not open database connection while flushing player stats: " + sqlException.getMessage());
 		}
 		if (!dirtyQueue.isEmpty()) {
-			scheduleFlushRetry();
+			persistPendingWrites();
 		} else {
 			deletePendingWritesFile();
+		}
+	}
+
+	static void writeSqlStats(PreparedStatement statement, PendingWrite write) throws SQLException {
+		Integer pendingElo = write.pendingElo();
+		statement.setString(1, write.uuid.toString());
+		statement.setString(2, write.playerName);
+		statement.setInt(3, write.wins);
+		statement.setInt(4, write.losses);
+		statement.setInt(5, write.kills);
+		statement.setInt(6, write.deaths);
+		statement.setInt(7, pendingElo == null ? PlayerStat.STARTING_ELO : pendingElo);
+		statement.setInt(8, write.xp);
+		statement.setInt(9, write.runcount);
+		statement.setString(10, Objects.toString(write.pareffect, "none"));
+		statement.setString(11, Objects.toString(write.proeffect, "none"));
+		statement.setString(12, Objects.toString(write.glasscolor, "none"));
+		statement.setString(13, Objects.toString(write.killsound, "none"));
+		statement.setString(14, Objects.toString(write.winsound, "none"));
+		statement.setString(15, Objects.toString(write.taunt, "none"));
+		statement.setBoolean(16, pendingElo != null);
+		statement.executeUpdate();
+		if (pendingElo != null) {
+			write.ratingWrite.committed = true;
 		}
 	}
 
@@ -214,7 +272,22 @@ public class DataStorage {
 		if (!pendingWritesFile.isFile()) {
 			return;
 		}
-		FileConfiguration configuration = YamlConfiguration.loadConfiguration(pendingWritesFile);
+		FileConfiguration configuration;
+		try {
+			configuration = readYaml(pendingWritesFile);
+		} catch (IOException | InvalidConfigurationException exception) {
+			SkyWarsReloaded.get().getLogger().warning("Could not read pending SQL player records: " + exception.getMessage());
+			File backup = new File(pendingWritesFile.getParentFile(), pendingWritesFile.getName() + ".corrupt-" + System.currentTimeMillis());
+			try {
+				Files.move(pendingWritesFile.toPath(), backup.toPath());
+				SkyWarsReloaded.get().getLogger().warning("Preserved unreadable SQL player records as " + backup.getName());
+			} catch (IOException backupException) {
+				canWritePendingFile = false;
+				SkyWarsReloaded.get().getLogger().severe("Could not preserve unreadable SQL player records. Pending file writes are disabled: "
+						+ backupException.getMessage());
+			}
+			return;
+		}
 		for (String key : configuration.getKeys(false)) {
 			try {
 				UUID uuid = UUID.fromString(key);
@@ -226,7 +299,10 @@ public class DataStorage {
 				write.losses = configuration.getInt(path + "losses");
 				write.kills = configuration.getInt(path + "kills");
 				write.deaths = configuration.getInt(path + "deaths");
-				write.elo = configuration.getInt(path + "elo", 1500);
+				Integer elo = readPendingElo(configuration, path);
+				if (elo != null) {
+					write.ratingWrite = new RatingWrite(elo);
+				}
 				write.xp = configuration.getInt(path + "xp");
 				write.runcount = configuration.getInt(path + "runcount");
 				write.pareffect = configuration.getString(path + "pareffect", "none");
@@ -235,7 +311,6 @@ public class DataStorage {
 				write.killsound = configuration.getString(path + "killsound", "none");
 				write.winsound = configuration.getString(path + "winsound", "none");
 				write.taunt = configuration.getString(path + "taunt", "none");
-				write.initialized = true;
 				dirtyQueue.put(uuid, write);
 			} catch (IllegalArgumentException exception) {
 				SkyWarsReloaded.get().getLogger().warning("Ignoring invalid UUID in pending SQL stats file: " + key);
@@ -246,7 +321,25 @@ public class DataStorage {
 		}
 	}
 
+	static Integer readPendingElo(ConfigurationSection configuration, String path) {
+		if (!configuration.isInt(path + "elo")) {
+			return null;
+		}
+		int elo = configuration.getInt(path + "elo");
+		// Old queue files also contain snapshots that copied the team's unset post-match rating.
+		return elo != 0 || configuration.getBoolean(path + "elo-changed") ? elo : null;
+	}
+
 	public void persistPendingWrites() {
+		synchronized (pendingWritesLock) {
+			writePendingFile();
+		}
+	}
+
+	private void writePendingFile() {
+		if (!canWritePendingFile) {
+			return;
+		}
 		if (dirtyQueue.isEmpty()) {
 			deletePendingWritesFile();
 			return;
@@ -254,16 +347,15 @@ public class DataStorage {
 		FileConfiguration configuration = new YamlConfiguration();
 		for (Map.Entry<UUID, PendingWrite> entry : dirtyQueue.entrySet()) {
 			PendingWrite write = entry.getValue();
-			if (write == null || !write.initialized) {
-				continue;
-			}
 			String path = entry.getKey().toString() + ".";
 			configuration.set(path + "player_name", write.playerName);
 			configuration.set(path + "wins", write.wins);
 			configuration.set(path + "losses", write.losses);
 			configuration.set(path + "kills", write.kills);
 			configuration.set(path + "deaths", write.deaths);
-			configuration.set(path + "elo", write.elo);
+			Integer pendingElo = write.pendingElo();
+			configuration.set(path + "elo", pendingElo);
+			configuration.set(path + "elo-changed", pendingElo != null);
 			configuration.set(path + "xp", write.xp);
 			configuration.set(path + "runcount", write.runcount);
 			configuration.set(path + "pareffect", write.pareffect);
@@ -278,14 +370,7 @@ public class DataStorage {
 			if (parent != null && !parent.exists() && !parent.mkdirs()) {
 				throw new IOException("Could not create plugin data folder");
 			}
-			File temporaryFile = new File(pendingWritesFile.getParentFile(), pendingWritesFile.getName() + ".tmp");
-			configuration.save(temporaryFile);
-			try {
-				Files.move(temporaryFile.toPath(), pendingWritesFile.toPath(), StandardCopyOption.REPLACE_EXISTING,
-						StandardCopyOption.ATOMIC_MOVE);
-			} catch (AtomicMoveNotSupportedException ignored) {
-				Files.move(temporaryFile.toPath(), pendingWritesFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
-			}
+			saveYaml(configuration, pendingWritesFile);
 			SkyWarsReloaded.get().getLogger().warning("Persisted " + dirtyQueue.size() + " pending SQL player record(s) to " + pendingWritesFile.getName());
 		} catch (IOException exception) {
 			SkyWarsReloaded.get().getLogger().severe("Could not persist pending SQL player records: " + exception.getMessage());
@@ -293,14 +378,16 @@ public class DataStorage {
 	}
 
 	private void deletePendingWritesFile() {
-		if (pendingWritesFile.exists() && !pendingWritesFile.delete()) {
-			SkyWarsReloaded.get().getLogger().warning("Could not remove persisted pending SQL stats file");
+		synchronized (pendingWritesLock) {
+			if (canWritePendingFile && dirtyQueue.isEmpty() && pendingWritesFile.exists() && !pendingWritesFile.delete()) {
+				SkyWarsReloaded.get().getLogger().warning("Could not remove persisted pending SQL stats file");
+			}
 		}
 	}
 
 	private void scheduleFlushRetry() {
 		final SkyWarsReloaded plugin = SkyWarsReloaded.get();
-		if (dirtyQueue.isEmpty() || !plugin.serverLoaded() || !retryScheduled.compareAndSet(false, true)) {
+		if (!plugin.serverLoaded() || !retryScheduled.compareAndSet(false, true)) {
 			return;
 		}
 		new BukkitRunnable() {
@@ -312,316 +399,316 @@ public class DataStorage {
 		}.runTaskLaterAsynchronously(plugin, 100L);
 	}
 
-	private void scheduleStatsLoadRetry(final PlayerStat pData) {
+	private void scheduleStatsLoadRetry(final PlayerStat playerStat, long revision) {
 		final SkyWarsReloaded plugin = SkyWarsReloaded.get();
-		final UUID uuid;
-		try {
-			uuid = UUID.fromString(pData.getId());
-		} catch (IllegalArgumentException ignored) {
+		if (revision != loadRevision) {
 			return;
 		}
-		if (!plugin.serverLoaded() || pData.isInitialized() || loadRetryScheduled.putIfAbsent(uuid, Boolean.TRUE) != null) {
+		if (!plugin.serverLoaded()) {
+			loadsInProgress.remove(playerStat, revision);
 			return;
 		}
 		new BukkitRunnable() {
 			@Override
 			public void run() {
-				loadRetryScheduled.remove(uuid);
-				if (plugin.serverLoaded() && !pData.isInitialized()
-						&& PlayerStat.getPlayerStats(pData.getId()) == pData) {
-					loadStats(pData);
+				if (revision != loadRevision) {
+					return;
 				}
+				loadsInProgress.remove(playerStat, revision);
+				loadStats(playerStat);
 			}
 		}.runTaskLater(plugin, 100L);
 	}
-    
-	public void saveStats(final PlayerStat pData) {
-		boolean sqlEnabled = SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled");
-		if (sqlEnabled) {
-			if (!Bukkit.isPrimaryThread()) {
-				new BukkitRunnable() {
-					@Override
-					public void run() {
-						saveStats(pData);
-					}
-				}.runTask(SkyWarsReloaded.get());
+
+	public void saveStats(final PlayerStat playerStat) {
+		if (playerStat == null) {
+			return;
+		}
+		if (!Bukkit.isPrimaryThread()) {
+			Bukkit.getScheduler().runTask(SkyWarsReloaded.get(), () -> saveStats(playerStat));
+			return;
+		}
+		if (!playerStat.isInitialized() || PlayerStat.getPlayerStats(playerStat.getId()) != playerStat) {
+			return;
+		}
+
+		PendingWrite snapshot = new PendingWrite();
+		snapshot.uuid = UUID.fromString(playerStat.getId());
+		snapshot.playerName = playerStat.getPlayerName();
+		snapshot.wins = playerStat.getWins();
+		snapshot.losses = playerStat.getLosses();
+		snapshot.kills = playerStat.getKills();
+		snapshot.deaths = playerStat.getDeaths();
+		snapshot.xp = playerStat.getXp();
+		snapshot.runcount = playerStat.getRunCount();
+		snapshot.pareffect = playerStat.getParticleEffect();
+		snapshot.proeffect = playerStat.getProjectileEffect();
+		snapshot.glasscolor = playerStat.getGlassColor();
+		snapshot.killsound = playerStat.getKillSound();
+		snapshot.winsound = playerStat.getWinSound();
+		snapshot.taunt = playerStat.getTaunt();
+
+		if (SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
+			dirtyQueue.compute(snapshot.uuid, (uuid, previous) -> {
+				if (playerStat.hasEloChange()) {
+					snapshot.ratingWrite = new RatingWrite(playerStat.getElo());
+				} else if (previous != null) {
+					snapshot.ratingWrite = previous.ratingWrite;
+				}
+				return snapshot;
+			});
+			playerStat.markEloQueued();
+			flushQueue();
+		} else {
+			snapshot.elo = playerStat.getElo();
+			yamlQueue.put(snapshot.uuid, snapshot);
+			flushQueue();
+		}
+	}
+
+	private boolean saveYamlStats(PendingWrite snapshot) {
+		try {
+			File playerFile = getPlayerFile(snapshot.uuid.toString());
+			YamlConfiguration configuration = readYaml(playerFile);
+			configuration.set("uuid", snapshot.uuid.toString());
+			configuration.set("wins", snapshot.wins);
+			configuration.set("losses", snapshot.losses);
+			configuration.set("kills", snapshot.kills);
+			configuration.set("deaths", snapshot.deaths);
+			configuration.set("elo", snapshot.elo);
+			configuration.set("xp", snapshot.xp);
+			configuration.set("runcount", snapshot.runcount);
+			configuration.set("pareffect", snapshot.pareffect);
+			configuration.set("proeffect", snapshot.proeffect);
+			configuration.set("glasscolor", snapshot.glasscolor);
+			configuration.set("killsound", snapshot.killsound);
+			configuration.set("winsound", snapshot.winsound);
+			configuration.set("taunt", snapshot.taunt);
+			saveYaml(configuration, playerFile);
+			return true;
+		} catch (IOException | InvalidConfigurationException exception) {
+			SkyWarsReloaded.get().getLogger().warning("Could not save player " + snapshot.uuid + ": " + exception.getMessage());
+			return false;
+		}
+	}
+
+	public void loadStats(final PlayerStat playerStat) {
+		final long revision = loadRevision;
+		if (playerStat.isInitialized() || PlayerStat.getPlayerStats(playerStat.getId()) != playerStat
+				|| loadsInProgress.putIfAbsent(playerStat, revision) != null) {
+			return;
+		}
+		final boolean sqlEnabled = SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled");
+		flushExecutor.execute(() -> {
+			if (revision != loadRevision) {
 				return;
 			}
+			PendingWrite loaded;
 			try {
-				PendingWrite snapshot = new PendingWrite();
-				snapshot.uuid = UUID.fromString(pData.getId());
-				snapshot.playerName = pData.getPlayerName();
-				snapshot.wins = pData.getWins();
-				snapshot.losses = pData.getLosses();
-				snapshot.kills = pData.getKills();
-				snapshot.deaths = pData.getDeaths();
-				snapshot.elo = pData.getElo();
-				snapshot.xp = pData.getXp();
-				snapshot.runcount = pData.getRunCount();
-				snapshot.pareffect = pData.getParticleEffect();
-				snapshot.proeffect = pData.getProjectileEffect();
-				snapshot.glasscolor = pData.getGlassColor();
-				snapshot.killsound = pData.getKillSound();
-				snapshot.winsound = pData.getWinSound();
-				snapshot.taunt = pData.getTaunt();
-				snapshot.initialized = pData.isInitialized();
-				if (!snapshot.initialized) {
+				loaded = sqlEnabled ? loadSqlStats(playerStat) : loadYamlStats(playerStat.getId());
+			} catch (SQLException | IOException | InvalidConfigurationException exception) {
+				SkyWarsReloaded.get().getLogger().warning("Could not load stats for " + playerStat.getId() + ": " + exception.getMessage());
+				scheduleStatsLoadRetry(playerStat, revision);
+				return;
+			}
+			SkyWarsReloaded plugin = SkyWarsReloaded.get();
+			if (!plugin.isEnabled()) {
+				loadsInProgress.remove(playerStat, revision);
+				return;
+			}
+			Bukkit.getScheduler().runTask(plugin, () -> {
+				if (revision != loadRevision) {
 					return;
 				}
-				dirtyQueue.put(snapshot.uuid, snapshot);
-				flushQueue();
-			} catch (final IllegalArgumentException ignored) {
-			}
-		}
-		if (!sqlEnabled) {
-			try {
-	            File dataDirectory = SkyWarsReloaded.get().getDataFolder();
-	            File playerDataDirectory = new File(dataDirectory, "player_data");
-
-	            if (!playerDataDirectory.exists() && !playerDataDirectory.mkdirs()) {
-	            	return;
-	            }
-
-	            File playerFile = new File(playerDataDirectory, pData.getId() + ".yml");
-	            if (!playerFile.exists() && !playerFile.createNewFile()) {
-	            	SkyWarsReloaded.get().getLogger().info("Failed to create playerfile for: " + pData.getId());
-	            	return;
-	            }
-
-	            copyDefaults(playerFile);
-	            FileConfiguration fc = YamlConfiguration.loadConfiguration(playerFile);
-	            fc.set("uuid", pData.getId());
-	            fc.set("wins", pData.getWins());
-	            fc.set("losses", pData.getLosses());
-	            fc.set("kills", pData.getKills());
-	            fc.set("deaths", pData.getDeaths());
-	            fc.set("elo", pData.getElo());
-	            fc.set("xp", pData.getXp());
-	            fc.set("runcount", pData.getRunCount());
-	            fc.set("pareffect", pData.getParticleEffect());
-	            fc.set("proeffect", pData.getProjectileEffect());
-	            fc.set("glasscolor", pData.getGlassColor());
-	            fc.set("killsound", pData.getKillSound());
-	            fc.set("winsound", pData.getWinSound());
-	            fc.set("taunt", pData.getTaunt());
-	            fc.save(playerFile);
-	            
-	        } catch (IOException ioException) {
-	            System.out.println("Failed to load faction " + pData.getId() + ": " + ioException.getMessage());
-	        }
-		}
-    }
-
-	
-	public void loadStats(final PlayerStat pData) {
-		if (SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
-			flushExecutor.execute(new Runnable() {
-				@Override
-				public void run() {
-					loadSqlStats(pData);
+				loadsInProgress.remove(playerStat, revision);
+				if (PlayerStat.getPlayerStats(playerStat.getId()) == playerStat && !playerStat.isInitialized()) {
+					applyPendingWrite(playerStat, loaded);
+					playerStat.finishLoading();
 				}
 			});
-			return;
-		}
-
-		new BukkitRunnable() {
-			@Override
-			public void run() {
-				try {
-					File dataDirectory = SkyWarsReloaded.get().getDataFolder();
-					File playerDataDirectory = new File(dataDirectory, "player_data");
-
-					if (!playerDataDirectory.exists() && !playerDataDirectory.mkdirs()) {
-						SkyWarsReloaded.get().getLogger().info("Encountered an error while creating data directory!");
-					}
-
-					File playerFile = new File(playerDataDirectory, pData.getId() + ".yml");
-					if (!playerFile.exists() && !playerFile.createNewFile()) {
-						SkyWarsReloaded.get().getLogger().info("Something strange is happening while saving!");
-					}
-
-					copyDefaults(playerFile);
-					FileConfiguration fc = YamlConfiguration.loadConfiguration(playerFile);
-					pData.setWins(fc.getInt("wins"));
-					pData.setLosts(fc.getInt("losses"));
-					pData.setKills(fc.getInt("kills"));
-					pData.setDeaths(fc.getInt("deaths"));
-					pData.setElo(fc.getInt("elo"));
-					pData.setXp(fc.getInt("xp"));
-					pData.setRunCount(fc.getInt("runcount"));
-					pData.setParticleEffect(fc.getString("pareffect"));
-					pData.setProjectileEffect(fc.getString("proeffect"));
-					pData.setGlassColor(fc.getString("glasscolor"));
-					pData.setKillSound(fc.getString("killsound"));
-					pData.setWinSound(fc.getString("winsound"));
-					pData.setTaunt(fc.getString("taunt"));
-				} catch (IOException ioException) {
-					SkyWarsReloaded.get().getLogger().warning("Failed to load player " + pData.getId() + ": " + ioException.getMessage());
-				}
-				pData.setInitialized(true);
-			}
-		}.runTaskAsynchronously(SkyWarsReloaded.get());
+		});
 	}
 
-	private void loadSqlStats(PlayerStat pData) {
-		if (PlayerStat.getPlayerStats(pData.getId()) != pData || pData.isInitialized()) {
-			return;
-		}
-
-		final UUID uuid;
-		try {
-			uuid = UUID.fromString(pData.getId());
-		} catch (IllegalArgumentException ignored) {
-			return;
-		}
-
+	private PendingWrite loadSqlStats(PlayerStat playerStat) throws SQLException {
+		UUID uuid = UUID.fromString(playerStat.getId());
 		PendingWrite queuedWrite = dirtyQueue.get(uuid);
+		Integer queuedElo = queuedWrite == null ? null : queuedWrite.pendingElo();
+		PendingWrite loaded;
+		if (queuedElo != null) {
+			loaded = new PendingWrite();
+			loaded.elo = queuedElo;
+		} else {
+			loaded = loadStoredSqlStats(playerStat, uuid);
+		}
 		if (queuedWrite != null) {
-			applyPendingWrite(pData, queuedWrite);
-			pData.setInitialized(true);
-			return;
+			loaded.wins = queuedWrite.wins;
+			loaded.losses = queuedWrite.losses;
+			loaded.kills = queuedWrite.kills;
+			loaded.deaths = queuedWrite.deaths;
+			loaded.xp = queuedWrite.xp;
+			loaded.runcount = queuedWrite.runcount;
+			loaded.pareffect = queuedWrite.pareffect;
+			loaded.proeffect = queuedWrite.proeffect;
+			loaded.glasscolor = queuedWrite.glasscolor;
+			loaded.killsound = queuedWrite.killsound;
+			loaded.winsound = queuedWrite.winsound;
+			loaded.taunt = queuedWrite.taunt;
 		}
+		return loaded;
+	}
 
+	private PendingWrite loadStoredSqlStats(PlayerStat playerStat, UUID uuid) throws SQLException {
 		Database database = SkyWarsReloaded.getDb();
-		if (database == null || database.checkConnection()) {
-			scheduleStatsLoadRetry(pData);
-			return;
+		if (database == null) {
+			throw new SQLException("Database is not connected");
 		}
 
-		boolean loaded = false;
-		try {
-			if (!database.doesPlayerExist(pData.getId())) {
-				database.createNewPlayer(pData.getId(), pData.getPlayerName());
-				pData.setWins(0);
-				pData.setLosts(0);
-				pData.setKills(0);
-				pData.setDeaths(0);
-				pData.setElo(1500);
-				pData.setXp(0);
-				pData.setRunCount(0);
-				pData.setParticleEffect("none");
-				pData.setProjectileEffect("none");
-				pData.setGlassColor("none");
-				pData.setKillSound("none");
-				pData.setWinSound("none");
-				pData.setTaunt("none");
-				loaded = true;
-			} else {
-				String query = "SELECT `wins`, `losses`, `kills`, `deaths`, `elo`, `xp`, `runcount`, `pareffect`, `proeffect`, `glasscolor`, `killsound`, `winsound`, `taunt` " +
-						"FROM `sw_player` WHERE `uuid` = ? LIMIT 1;";
-				try (Connection connection = database.getConnection();
-					PreparedStatement preparedStatement = connection.prepareStatement(query)) {
-					preparedStatement.setString(1, pData.getId());
-					try (ResultSet resultSet = preparedStatement.executeQuery()) {
-						if (resultSet.next()) {
-							pData.setWins(resultSet.getInt("wins"));
-							pData.setLosts(resultSet.getInt("losses"));
-							pData.setKills(resultSet.getInt("kills"));
-							pData.setDeaths(resultSet.getInt("deaths"));
-							pData.setElo(resultSet.getInt("elo"));
-							pData.setXp(resultSet.getInt("xp"));
-							pData.setRunCount(resultSet.getInt("runcount"));
-							pData.setParticleEffect(resultSet.getString("pareffect"));
-							pData.setProjectileEffect(resultSet.getString("proeffect"));
-							pData.setGlassColor(resultSet.getString("glasscolor"));
-							pData.setKillSound(resultSet.getString("killsound"));
-							pData.setWinSound(resultSet.getString("winsound"));
-							pData.setTaunt(resultSet.getString("taunt"));
-							loaded = true;
-						}
-					}
+		try (Connection connection = database.getConnection()) {
+			PendingWrite stored = readSqlStats(connection, uuid);
+			if (stored == null) {
+				database.createNewPlayer(connection, playerStat.getId(), playerStat.getPlayerName());
+				stored = readSqlStats(connection, uuid);
+				if (stored == null) {
+					throw new SQLException("The player record disappeared during loading");
 				}
 			}
-		} catch (SQLException sqlException) {
-			SkyWarsReloaded.get().getLogger().warning("Failed to load stats for " + pData.getPlayerName() + ": " + sqlException.getMessage());
+			return stored;
 		}
+	}
 
-		queuedWrite = dirtyQueue.get(uuid);
+	private PendingWrite readSqlStats(Connection connection, UUID uuid) throws SQLException {
+		String query = "SELECT `wins`, `losses`, `kills`, `deaths`, `elo`, `xp`, `runcount`, `pareffect`, `proeffect`, `glasscolor`, `killsound`, `winsound`, `taunt` "
+				+ "FROM `sw_player` WHERE `uuid` = ? LIMIT 1;";
+		try (PreparedStatement statement = connection.prepareStatement(query)) {
+			statement.setString(1, uuid.toString());
+			try (ResultSet resultSet = statement.executeQuery()) {
+				if (!resultSet.next()) {
+					return null;
+				}
+				PendingWrite loaded = new PendingWrite();
+				loaded.wins = resultSet.getInt("wins");
+				loaded.losses = resultSet.getInt("losses");
+				loaded.kills = resultSet.getInt("kills");
+				loaded.deaths = resultSet.getInt("deaths");
+				int elo = resultSet.getInt("elo");
+				loaded.elo = resultSet.wasNull() ? PlayerStat.STARTING_ELO : elo;
+				loaded.xp = resultSet.getInt("xp");
+				loaded.runcount = resultSet.getInt("runcount");
+				loaded.pareffect = resultSet.getString("pareffect");
+				loaded.proeffect = resultSet.getString("proeffect");
+				loaded.glasscolor = resultSet.getString("glasscolor");
+				loaded.killsound = resultSet.getString("killsound");
+				loaded.winsound = resultSet.getString("winsound");
+				loaded.taunt = resultSet.getString("taunt");
+				return loaded;
+			}
+		}
+	}
+
+	private PendingWrite loadYamlStats(String uuid) throws IOException, InvalidConfigurationException {
+		PendingWrite queuedWrite = yamlQueue.get(UUID.fromString(uuid));
 		if (queuedWrite != null) {
-			applyPendingWrite(pData, queuedWrite);
-			loaded = true;
+			return queuedWrite;
 		}
-		if (loaded) {
-			pData.setInitialized(true);
-		} else {
-			scheduleStatsLoadRetry(pData);
-		}
+		YamlConfiguration configuration = readYaml(getPlayerFile(uuid));
+		PendingWrite loaded = new PendingWrite();
+		loaded.wins = configuration.getInt("wins");
+		loaded.losses = configuration.getInt("losses");
+		loaded.kills = configuration.getInt("kills");
+		loaded.deaths = configuration.getInt("deaths");
+		loaded.elo = readYamlElo(configuration);
+		loaded.xp = configuration.getInt("xp");
+		loaded.runcount = configuration.getInt("runcount");
+		loaded.pareffect = configuration.getString("pareffect", "none");
+		loaded.proeffect = configuration.getString("proeffect", "none");
+		loaded.glasscolor = configuration.getString("glasscolor", "none");
+		loaded.killsound = configuration.getString("killsound", "none");
+		loaded.winsound = configuration.getString("winsound", "none");
+		loaded.taunt = configuration.getString("taunt", "none");
+		return loaded;
 	}
 
-	private void applyPendingWrite(PlayerStat pData, PendingWrite write) {
-		pData.setWins(write.wins);
-		pData.setLosts(write.losses);
-		pData.setKills(write.kills);
-		pData.setDeaths(write.deaths);
-		pData.setElo(write.elo);
-		pData.setXp(write.xp);
-		pData.setRunCount(write.runcount);
-		pData.setParticleEffect(write.pareffect);
-		pData.setProjectileEffect(write.proeffect);
-		pData.setGlassColor(write.glasscolor);
-		pData.setKillSound(write.killsound);
-		pData.setWinSound(write.winsound);
-		pData.setTaunt(write.taunt);
+	static int readYamlElo(ConfigurationSection configuration) throws InvalidConfigurationException {
+		if (configuration.contains("elo") && !configuration.isInt("elo")) {
+			throw new InvalidConfigurationException("Player ELO must be an integer");
+		}
+		return configuration.getInt("elo", PlayerStat.STARTING_ELO);
 	}
-	
-	private void copyDefaults(File playerFile) {
-        FileConfiguration playerConfig = YamlConfiguration.loadConfiguration(playerFile);
-		Reader defConfigStream = new InputStreamReader(SkyWarsReloaded.get().getResource("playerFile.yml"));
-		YamlConfiguration defConfig = YamlConfiguration.loadConfiguration(defConfigStream);
-		playerConfig.options().copyDefaults(true);
-		playerConfig.setDefaults(defConfig);
+
+	private static YamlConfiguration readYaml(File file) throws IOException, InvalidConfigurationException {
+		YamlConfiguration configuration = new YamlConfiguration();
+		if (file.exists()) {
+			configuration.load(file);
+		}
+		return configuration;
+	}
+
+	private static void saveYaml(FileConfiguration configuration, File file) throws IOException {
+		File temporaryFile = new File(file.getParentFile(), file.getName() + ".tmp");
+		configuration.save(temporaryFile);
 		try {
-			playerConfig.save(playerFile);
-		} catch (IOException e) {
-			// TODO Auto-generated catch block
-			e.printStackTrace();
+			Files.move(temporaryFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING,
+					StandardCopyOption.ATOMIC_MOVE);
+		} catch (AtomicMoveNotSupportedException ignored) {
+			Files.move(temporaryFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
 		}
 	}
 
-	@SuppressWarnings("ResultOfMethodCallIgnored")
-	public void removePlayerData(String uuid) {
+	private File getPlayerFile(String uuid) throws IOException {
+		File directory = new File(SkyWarsReloaded.get().getDataFolder(), "player_data");
+		Files.createDirectories(directory.toPath());
+		return new File(directory, uuid + ".yml");
+	}
+
+	private void applyPendingWrite(PlayerStat playerStat, PendingWrite write) {
+		playerStat.setWins(write.wins);
+		playerStat.setLosts(write.losses);
+		playerStat.setKills(write.kills);
+		playerStat.setDeaths(write.deaths);
+		playerStat.setElo(write.elo);
+		playerStat.setXp(write.xp);
+		playerStat.setRunCount(write.runcount);
+		playerStat.setParticleEffect(write.pareffect);
+		playerStat.setProjectileEffect(write.proeffect);
+		playerStat.setGlassColor(write.glasscolor);
+		playerStat.setKillSound(write.killsound);
+		playerStat.setWinSound(write.winsound);
+		playerStat.setTaunt(write.taunt);
+	}
+
+	public void removePlayerData(String id, Consumer<Boolean> completion) {
 		boolean sqlEnabled = SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled");
-		if (!sqlEnabled) {
+		flushExecutor.execute(() -> {
+			boolean deleted = false;
 			try {
-	            File dataDirectory = SkyWarsReloaded.get().getDataFolder();
-	            File playerDataDirectory = new File(dataDirectory, "player_data");
-
-	            if (!playerDataDirectory.exists() && !playerDataDirectory.mkdirs()) {
-					SkyWarsReloaded.get().getLogger().info("Failed to create data directory");
-	            }
-
-	            File playerFile = new File(playerDataDirectory, uuid + ".yml");
-	            if (!playerFile.exists() && !playerFile.createNewFile()) {
-	            	SkyWarsReloaded.get().getLogger().info("Failed to create playerfile for: " + uuid);
-	            }
-	            playerFile.delete();            
-	        } catch (IOException ioException) {
-	            System.out.println("Failed to load faction " + uuid + ": " + ioException.getMessage());
-	        }
-		} else {
-            Database database = SkyWarsReloaded.getDb();
-            if (database == null) {
-                return;
-            }
-
-            if (database.checkConnection()) {
-                return;
-            }
-
-            String query = "DELETE FROM `sw_player` WHERE `uuid` = ?;";
-
-            try (Connection connection = database.getConnection();
-                    PreparedStatement preparedStatement = connection.prepareStatement(query)) {
-                 preparedStatement.setString(1, uuid);
-                 preparedStatement.executeUpdate();
-
-            } catch (final SQLException sqlException) {
-                sqlException.printStackTrace();
-
-            }
-		}
+				if (sqlEnabled) {
+					Database database = SkyWarsReloaded.getDb();
+					if (database == null) {
+						throw new SQLException("Database is not connected");
+					}
+					try (Connection connection = database.getConnection();
+							PreparedStatement statement = connection.prepareStatement("DELETE FROM `sw_player` WHERE `uuid` = ?;")) {
+						statement.setString(1, id);
+						statement.executeUpdate();
+					}
+					dirtyQueue.remove(UUID.fromString(id));
+					persistPendingWrites();
+				} else {
+					Files.deleteIfExists(getPlayerFile(id).toPath());
+					yamlQueue.remove(UUID.fromString(id));
+				}
+				deleted = true;
+			} catch (IOException | SQLException exception) {
+				SkyWarsReloaded.get().getLogger().warning("Could not clear player " + id + ": " + exception.getMessage());
+			}
+			final boolean success = deleted;
+			SkyWarsReloaded plugin = SkyWarsReloaded.get();
+			if (plugin.isEnabled()) {
+				Bukkit.getScheduler().runTask(plugin, () -> completion.accept(success));
+			}
+		});
 	}
-	
+
 	public void updateTop(LeaderType type, int size) {
 		new BukkitRunnable() {
 
@@ -685,121 +772,85 @@ public class DataStorage {
 	}
 
 	public void loadperms(PlayerStat playerStat) {
-		new BukkitRunnable() {
-			@Override
-			public void run() {
-				if (!SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
-					try {
-	    	            File dataDirectory = SkyWarsReloaded.get().getDataFolder();
-	    	            File playerDataDirectory = new File(dataDirectory, "player_data");
+		boolean sqlEnabled = SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled");
+		PermissionAttachment attachment = playerStat.getPerms();
+		flushExecutor.execute(() -> {
+			try {
+				List<String> permissions = sqlEnabled
+						? readSqlPermissions(playerStat.getId())
+						: readYaml(getPlayerFile(playerStat.getId())).getStringList("permissions");
+				SkyWarsReloaded plugin = SkyWarsReloaded.get();
+				if (plugin.isEnabled()) {
+					Bukkit.getScheduler().runTask(plugin, () -> {
+						if (PlayerStat.getPlayerStats(playerStat.getId()) == playerStat && playerStat.getPerms() == attachment) {
+							for (String permission : permissions) {
+								playerStat.addPerm(permission, false);
+							}
+						}
+					});
+				}
+			} catch (IOException | InvalidConfigurationException | SQLException exception) {
+				SkyWarsReloaded.get().getLogger().warning("Could not load permissions for "
+						+ playerStat.getId() + ": " + exception.getMessage());
+			}
+		});
+	}
 
-	    	            if (!playerDataDirectory.exists() && !playerDataDirectory.mkdirs()) {
-	    	                System.out.println("Failed to load player " + playerStat.getPlayerName() + ": Could not create player_data directory.");
-	    	                return;
-	    	            }
-
-	    	            File playerFile = new File(playerDataDirectory, playerStat.getId() + ".yml");
-	    	            if (!playerFile.exists() && !playerFile.createNewFile()) {
-	    	                System.out.println("Failed to load player " + playerStat.getPlayerName() + ": Could not create player file.");
-	    	                return;
-	    	            }
-	    	            copyDefaults(playerFile);
-	    	            FileConfiguration fc = YamlConfiguration.loadConfiguration(playerFile);
-	    	            
-	    	            List<String> perms = fc.getStringList("permissions");
-	    	            for (String perm: perms) {
-	    	            	playerStat.addPerm(perm, false);
-	    	            }	    	            
-					} catch (IOException ioException) {
-	    	            System.out.println("Failed to load player " + playerStat.getPlayerName() + ": " + ioException.getMessage());
-					}
-				} else {
-					Database database = SkyWarsReloaded.getDb();
-	                if (database == null) {
-	                    return;
-	                }
-	                if (database.checkConnection()) {
-	                    return;
-	                }
-	                String query= "SELECT `permissions` FROM `sw_permissions` WHERE `uuid` = ?;";
-
-	                try (Connection connection = database.getConnection();
-	                        PreparedStatement preparedStatement = connection.prepareStatement(query)) {
-	                    preparedStatement.setString(1, playerStat.getId());
-	                    ResultSet resultSet = preparedStatement.executeQuery();
-	                    
-	                    while (resultSet != null && resultSet.next()) {
-	                    	playerStat.addPerm(resultSet.getString("permissions"), false);
-	                    }
-	                } catch (final SQLException sqlException) {
-	                    sqlException.printStackTrace();
-
-	                }
+	private List<String> readSqlPermissions(String uuid) throws SQLException {
+		List<String> permissions = new ArrayList<>();
+		Database database = SkyWarsReloaded.getDb();
+		if (database == null) {
+			return permissions;
+		}
+		try (Connection connection = database.getConnection();
+				PreparedStatement statement = connection.prepareStatement("SELECT `permissions` FROM `sw_permissions` WHERE `uuid` = ?;")) {
+			statement.setString(1, uuid);
+			try (ResultSet rows = statement.executeQuery()) {
+				while (rows.next()) {
+					permissions.add(rows.getString("permissions"));
 				}
 			}
-				
-		}.runTaskAsynchronously(SkyWarsReloaded.get());
+		}
+		return permissions;
 	}
-	
+
 	public void savePerms(PlayerStat playerStat) {
-		new BukkitRunnable() {
-			@Override
-			public void run() {
-				if (!SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
-					try {
-						File dataDirectory = SkyWarsReloaded.get().getDataFolder();
-	    	            File playerDataDirectory = new File(dataDirectory, "player_data");
-
-	    	            if (!playerDataDirectory.exists() && !playerDataDirectory.mkdirs()) {
-	    	                System.out.println("Failed to load player " + playerStat.getPlayerName() + ": Could not create player_data directory.");
-	    	                return;
-	    	            }
-
-	    	            File playerFile = new File(playerDataDirectory, playerStat.getId() + ".yml");
-	    	            if (!playerFile.exists() && !playerFile.createNewFile()) {
-	    	                System.out.println("Failed to load player " + playerStat.getPlayerName() + ": Could not create player file.");
-	    	                return;
-	    	            }
-	    	            copyDefaults(playerFile);
-	    	            FileConfiguration fc = YamlConfiguration.loadConfiguration(playerFile);
-	    	            
-	    	            List<String> perms = new ArrayList<>(playerStat.getPerms().getPermissions().keySet());
-	    	            fc.set("permissions", perms);
-	    	            fc.save(playerFile);
-	    	            
-					} catch (IOException ioException) {
-	    	            System.out.println("Failed to load player " + playerStat.getPlayerName() + ": " + ioException.getMessage());
-					}    	            
+		List<String> permissions = new ArrayList<>(playerStat.getPerms().getPermissions().keySet());
+		boolean sqlEnabled = SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled");
+		String uuid = playerStat.getId();
+		String playerName = playerStat.getPlayerName();
+		flushExecutor.execute(() -> {
+			try {
+				if (sqlEnabled) {
+					saveSqlPermissions(uuid, playerName, permissions);
 				} else {
-					if (playerStat.getPerms().getPermissions().size() > 0) {
-						Database database = SkyWarsReloaded.getDb();
-		                if (database == null) {
-		                    return;
-		                }
-		                if (database.checkConnection()) {
-		                    return;
-		                }
-			            String query = "INSERT INTO `sw_permissions` (`uuid`, `playername`, `permissions`) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE " +
-					"`uuid`=`uuid`, `playername`=`playername`, `permissions`=`permissions` ";
-			            try (Connection connection = database.getConnection()) {
-			            	if (playerStat.getPerms().getPermissions().size() >= 1) {
-			                	for (String perm: playerStat.getPerms().getPermissions().keySet()) {
-			                	    try (PreparedStatement preparedStatement = connection.prepareStatement(query)) {
-			                        preparedStatement.setString(1, playerStat.getId());
-			                        preparedStatement.setString(2, playerStat.getPlayerName());
-			                        preparedStatement.setString(3, perm);
-			                        preparedStatement.executeUpdate();
-			                	    }
-			                	}
-			            	}
-			            } catch (final SQLException sqlException) {
-			                sqlException.printStackTrace();
-			            }
-					}
+					File playerFile = getPlayerFile(uuid);
+					YamlConfiguration configuration = readYaml(playerFile);
+					configuration.set("permissions", permissions);
+					saveYaml(configuration, playerFile);
 				}
+			} catch (IOException | InvalidConfigurationException | SQLException exception) {
+				SkyWarsReloaded.get().getLogger().warning("Could not save permissions for " + uuid + ": " + exception.getMessage());
 			}
-		}.runTaskAsynchronously(SkyWarsReloaded.get());
+		});
 	}
-	
-	
+
+	private void saveSqlPermissions(String uuid, String playerName, List<String> permissions) throws SQLException {
+		Database database = SkyWarsReloaded.getDb();
+		if (database == null || permissions.isEmpty()) {
+			return;
+		}
+		String query = "INSERT INTO `sw_permissions` (`uuid`, `playername`, `permissions`) VALUES (?, ?, ?) "
+				+ "ON DUPLICATE KEY UPDATE `permissions` = `permissions`;";
+		try (Connection connection = database.getConnection();
+				PreparedStatement statement = connection.prepareStatement(query)) {
+			statement.setString(1, uuid);
+			statement.setString(2, playerName);
+			for (String permission : permissions) {
+				statement.setString(3, permission);
+				statement.addBatch();
+			}
+			statement.executeBatch();
+		}
+	}
 }

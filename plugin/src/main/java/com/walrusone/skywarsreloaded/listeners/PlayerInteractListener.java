@@ -236,7 +236,7 @@ public class PlayerInteractListener implements Listener {
     @EventHandler 
     public void onInventoryClose(InventoryCloseEvent e) {
     	Inventory inv = e.getInventory();
-		InventoryView inView = e.getPlayer().getOpenInventory();
+		InventoryView inView = e.getView();
     	if (inView.getTitle().equals(new Messaging.MessageFormatter().format("event.crateInv"))) {
     		for (GameMap gMap: GameMap.getPlayableArenas(GameType.ALL)) {
     			for (Crate crate: gMap.getCrates()) {
@@ -251,8 +251,8 @@ public class PlayerInteractListener implements Listener {
     				}
     			}
     		}
-    	} else if (inView.getTitle().contains("chest.yml")) {
-    		SkyWarsReloaded.getCM().save(inView.getTitle());
+		} else {
+			SkyWarsReloaded.getCM().saveEditor(inv);
 		}
     	
     }

@@ -1,10 +1,12 @@
 package com.walrusone.skywarsreloaded.commands.player;
 
 import java.util.List;
+import java.util.Locale;
 
 import com.walrusone.skywarsreloaded.SkyWarsReloaded;
 import com.walrusone.skywarsreloaded.commands.BaseCmd;
 import com.walrusone.skywarsreloaded.enums.LeaderType;
+import com.walrusone.skywarsreloaded.managers.Leaderboard;
 import com.walrusone.skywarsreloaded.managers.Leaderboard.LeaderData;
 import com.walrusone.skywarsreloaded.utilities.Messaging;
 
@@ -22,13 +24,16 @@ public class SWTopCmd extends BaseCmd {
 
 	@Override
 	public boolean run() {
-		if (SkyWarsReloaded.get().getUseable().contains(args[1].toUpperCase())) {
-			if (!SkyWarsReloaded.getLB().loaded(LeaderType.valueOf(args[1].toUpperCase()))) {
+		String requested = args[1].toUpperCase(Locale.ROOT);
+		if (SkyWarsReloaded.get().getUseable().contains(requested)) {
+			LeaderType type = LeaderType.valueOf(requested);
+			Leaderboard leaderboard = SkyWarsReloaded.getLB();
+			if (leaderboard == null || !leaderboard.loaded(type)) {
 				player.sendMessage(new Messaging.MessageFormatter().format("leaderboard.updating"));
 				return true;
 			}
 			player.sendMessage(new Messaging.MessageFormatter().format("leaderboard.header"));
-	        final List<LeaderData> top = SkyWarsReloaded.getLB().getTopList(LeaderType.valueOf(args[1].toUpperCase()));
+	        final List<LeaderData> top = leaderboard.getTopList(type);
 	        player.sendMessage(new Messaging.MessageFormatter().format("leaderboard.header2"));
 	        if (top.size() == 0) {
 	        	player.sendMessage(new Messaging.MessageFormatter().format("leaderboard.no-data"));
@@ -48,13 +53,8 @@ public class SWTopCmd extends BaseCmd {
 	        player.sendMessage(new Messaging.MessageFormatter().format("leaderboard.footer"));
 			return true;
 		} else {
-			StringBuilder types = new StringBuilder();
-			for (String add: SkyWarsReloaded.get().getUseable()) {
-				types.append(add);
-				types.append(", ");
-			}
-			types.substring(0, types.length() - 2);
-			player.sendMessage(new Messaging.MessageFormatter().setVariable("validtypes", types.toString()).format("leaderboard.invalidtype"));
+			String types = String.join(", ", SkyWarsReloaded.get().getUseable());
+			player.sendMessage(new Messaging.MessageFormatter().setVariable("validtypes", types).format("leaderboard.invalidtype"));
 			return false;
 		}	
 	}

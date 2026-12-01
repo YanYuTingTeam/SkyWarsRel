@@ -1,9 +1,7 @@
 package com.walrusone.skywarsreloaded.menus.playeroptions;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 
 import org.bukkit.ChatColor;
@@ -63,7 +61,7 @@ public class GlassColorOption extends PlayerOption {
                 	int page = storage.getInt("colors." + key + ".page");
                 	int menuSize = storage.getInt("menuSize");
                 	                	
-                	Material mat = Material.matchMaterial(material);
+                    Material mat = material == null ? null : Material.matchMaterial(material);
                 	ItemStack itemStack;
 					if (data == -1) {
 						if (mat != null) {
@@ -71,6 +69,7 @@ public class GlassColorOption extends PlayerOption {
 							playerOptions.add(new GlassColorOption(key, name, itemStack, level, cost, position, page, menuSize));
 						}
 					} else {
+						if (material == null) continue;
 						itemStack = SkyWarsReloaded.getNMS().getColorItem(material, (byte) data);
 						playerOptions.add(new GlassColorOption(key, name, itemStack, level, cost, position, page, menuSize));
 					}
@@ -79,29 +78,8 @@ public class GlassColorOption extends PlayerOption {
             }
         
         Collections.sort(playerOptions);
-        if (playerOptions.get(3) != null && playerOptions.get(3).getPosition() == 0 || playerOptions.get(3).getPage() == 0) {
-       	 	FileConfiguration storage = YamlConfiguration.loadConfiguration(glassFile);
-       	 	updateFile(glassFile, storage);
-        }
+        migrateLegacyLayout(playerOptions, glassFile, "colors");
     }
-	
-    private static void updateFile(File file, FileConfiguration storage) {
-        ArrayList<Integer> placement = new ArrayList<>(Arrays.asList(0, 2, 4, 6, 8, 9, 11, 13, 15, 17, 18, 20, 22, 24, 26, 27, 29, 31, 33, 35,
-        		36, 38, 40, 42, 44, 45, 47, 49, 51, 53));
-        storage.set("menuSize", 45);
-		for (int i = 0; i < playerOptions.size(); i++) {
-			playerOptions.get(i).setPosition(placement.get(i) % 45);
-			playerOptions.get(i).setPage((Math.floorDiv(placement.get(i), 45))+1);
-			playerOptions.get(i).setMenuSize(45);
-			storage.set("colors." + playerOptions.get(i).getKey() + ".position", playerOptions.get(i).getPosition());
-			storage.set("colors." + playerOptions.get(i).getKey() + ".page", playerOptions.get(i).getPage());
-		}
-		try {
-			storage.save(file);
-		} catch (IOException e) {
-			e.printStackTrace();
-		}
-	}
 
 	@Override
 	public String getPermission() {

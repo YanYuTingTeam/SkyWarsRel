@@ -84,14 +84,19 @@ public class TeamCard {
 	}
 
 	TeamCard sendReservation(Player player, PlayerStat ps) {
-		if (player != null && ps != null && ps.isInitialized()) {
+		if (player != null && ps != null && ps.isInitialized() && team != null && gMap.getCage() != null) {
 			for (PlayerCard pCard: playerCards) {
 				if (pCard.getUUID() == null && spawn != null) {
 					pCard.setPlayer(player);
 					pCard.setPreElo(ps.getElo());
-					boolean glassReader = gMap.getCage().setGlassColor(gMap, this);
-					if(glassReader) {
-						return this;
+					boolean reserved = false;
+					try {
+						reserved = gMap.getCage().setGlassColor(gMap, this);
+						return reserved ? this : null;
+					} finally {
+						if (!reserved) {
+							pCard.reset();
+						}
 					}
 				}
 			}
@@ -100,23 +105,26 @@ public class TeamCard {
 	}
 	
 	boolean joinGame(Player player) {
-		for (PlayerCard pCard: playerCards) {
-			if (pCard.getUUID().equals(player.getUniqueId())) {
-				team.addEntry(player.getName());
-				gMap.getJoinQueue().add(pCard);
-				if (SkyWarsReloaded.getCfg().kitVotingEnabled()) {
-					gMap.getKitVoteOption().updateKitVotes();
-				}
-				return true;
-			}
+		PlayerCard pCard = containsPlayer(player.getUniqueId());
+		if (pCard == null || team == null) {
+			return false;
 		}
-		return false;
+		team.addEntry(player.getName());
+		gMap.getJoinQueue().add(pCard);
+		if (SkyWarsReloaded.getCfg().kitVotingEnabled()) {
+			gMap.getKitVoteOption().updateKitVotes();
+		}
+		return true;
 	}
 
 	boolean removePlayer(UUID uuid) {
 		PlayerCard pCard = containsPlayer(uuid);
-		if (pCard != null && team != null) {
-			team.removeEntry(SkyWarsReloaded.get().getServer().getOfflinePlayer(uuid).getName());
+		if (pCard != null) {
+			String playerName = SkyWarsReloaded.get().getServer().getOfflinePlayer(uuid).getName();
+			if (team != null && playerName != null) {
+				team.removeEntry(playerName);
+			}
+			gMap.getJoinQueue().remove(pCard);
 			pCard.reset();
 			return true;
 		}
@@ -164,8 +172,13 @@ public class TeamCard {
 	}
 
 	public boolean isElmininated() {
-		int num = getPlayersSize();
-		return (num == 0 || num == dead.size());
+		for (PlayerCard playerCard : playerCards) {
+			UUID uuid = playerCard.getUUID();
+			if (uuid != null && !dead.contains(uuid)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	public String getPlayerNames() {

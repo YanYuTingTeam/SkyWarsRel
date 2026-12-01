@@ -3,6 +3,8 @@ package com.walrusone.skywarsreloaded.managers;
 import java.util.UUID;
 
 import com.walrusone.skywarsreloaded.enums.GameType;
+import com.walrusone.skywarsreloaded.game.PlayerData;
+import com.walrusone.skywarsreloaded.utilities.MatchUtils;
 import com.walrusone.skywarsreloaded.utilities.Messaging;
 import com.walrusone.skywarsreloaded.utilities.PatrolUtils;
 import com.walrusone.skywarsreloaded.utilities.Util;
@@ -11,6 +13,7 @@ import com.walrusone.skywarsreloaded.SkyWarsReloaded;
 import com.walrusone.skywarsreloaded.database.DataStorage;
 
 import org.bukkit.GameMode;
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.scheduler.BukkitRunnable;
@@ -28,16 +31,20 @@ import java.util.concurrent.ConcurrentHashMap;
 public class PlayerStat
 {
     
-	private static ConcurrentHashMap<String, PlayerStat> players = new ConcurrentHashMap<>();
+	public static final int STARTING_ELO = 1500;
+	private static final ConcurrentHashMap<String, PlayerStat> players = new ConcurrentHashMap<>();
 	private static final int MAX_RETRY = 30;
 	private static HashMap<Player, Scoreboard> scoreboards = new HashMap<>();
     private final String uuid;
+    private Player player;
+    private boolean restoringPreviousMatch;
     private String playername;
     private int wins;
     private int losts;
     private int kills;
     private int deaths;
-    private int elo;
+    private int elo = STARTING_ELO;
+    private int lastQueuedElo = STARTING_ELO;
     private int xp;
     private int runcount;
     private String particleEffect;
@@ -46,65 +53,81 @@ public class PlayerStat
     private String killSound;
     private String winSound;
     private String taunt;
-    private boolean initialized;
+    private volatile boolean initialized;
     private PermissionAttachment perms;
     
-    public PlayerStat(final Player player) {
-    	this.initialized = false;
+    private PlayerStat(final Player player) {
         this.uuid = player.getUniqueId().toString();
-        this.playername = player.getName();
-        this.perms = player.addAttachment(SkyWarsReloaded.get());
-        players.put(this.uuid, this);
-        DataStorage.get().loadStats(this);
-        if (SkyWarsReloaded.getCfg().economyEnabled()) {
-            DataStorage.get().loadperms(this);
-        }
-		if (SkyWarsReloaded.getCfg().getSpawn() != null) {
-			if (player.getWorld().equals(SkyWarsReloaded.getCfg().getSpawn().getWorld())) {
-				updatePlayer(uuid);
-			}
-		}
-        saveStats(uuid);
-    }
-    
-    private void saveStats(final String uuid) {
-        saveStats(uuid, 0);
     }
 
-    private void saveStats(final String uuid, final int retry) {
-    	new BukkitRunnable() {
+    public static void startSession(Player player) {
+        String id = player.getUniqueId().toString();
+        PlayerStat stat = players.computeIfAbsent(id, ignored -> new PlayerStat(player));
+        if (stat.player == player) {
+            return;
+        }
+        stat.player = player;
+        stat.playername = player.getName();
+        stat.perms = player.addAttachment(SkyWarsReloaded.get());
+        PlayerData previousMatch = PlayerData.getPlayerData(player.getUniqueId());
+        stat.restoringPreviousMatch = previousMatch != null && previousMatch.isRestoreOnRespawn();
+        if (stat.restoringPreviousMatch) {
+            Bukkit.getScheduler().runTaskLater(SkyWarsReloaded.get(), () -> {
+                if (Bukkit.getPlayer(player.getUniqueId()) == player) {
+                    MatchManager.get().restoreAfterReconnect(player);
+                }
+            }, 2L);
+        }
+        if (stat.isInitialized()) {
+            stat.scheduleInitialJoin();
+        } else {
+            DataStorage.get().loadStats(stat);
+        }
+        if (SkyWarsReloaded.getCfg().economyEnabled()) {
+            DataStorage.get().loadperms(stat);
+        }
+        if (Util.get().isSpawnWorld(player.getWorld())) {
+            updatePlayer(id);
+        }
+    }
+
+    private void scheduleInitialJoin() {
+        if (restoringPreviousMatch) {
+            return;
+        }
+        final Player joiningPlayer = player;
+        new BukkitRunnable() {
+            @Override
             public void run() {
-            	PlayerStat ps = PlayerStat.getPlayerStats(uuid);
-            	if (ps == null || !ps.isInitialized()) {
-            		if (retry >= MAX_RETRY) {
-            			SkyWarsReloaded.get().getLogger().warning("saveStats retry limit reached for " + uuid);
-            			this.cancel();
-            		} else {
-            			saveStats(uuid, retry + 1);
-            		}
-            	} else {
-            		new BukkitRunnable() {
-						@Override
-						public void run() {
-			            		if (SkyWarsReloaded.getCfg().bungeeMode()) {
-			                		Player player = SkyWarsReloaded.get().getServer().getPlayer(UUID.fromString(uuid));
-								if (player != null && !PatrolUtils.isPatrolling(player) && MatchManager.get().getPlayerMap(player) == null) {
-			                			boolean joined = MatchManager.get().joinGame(player, GameType.ALL);
-			                			if (!joined) {
-			                    			SkyWarsReloaded.get().sendBungeeMsg(player, "Connect", SkyWarsReloaded.getCfg().getBungeeLobby());
-			                    		}
-			                		}
-								}
-							PlayerStat stat = PlayerStat.getPlayerStats(uuid);
-							if (stat != null) {
-								DataStorage.get().saveStats(stat);
-								DataStorage.get().flushQueue();
-							}
-						}
-					}.runTask(SkyWarsReloaded.get());
-			}
-		}
-		}.runTaskLaterAsynchronously(SkyWarsReloaded.get(), 10L);
+                if (players.get(uuid) != PlayerStat.this || player != joiningPlayer || !joiningPlayer.isOnline()) {
+                    return;
+                }
+                MatchUtils.handlePendingPlayer(joiningPlayer);
+                if (SkyWarsReloaded.getCfg().bungeeMode() && !PatrolUtils.isPatrolling(joiningPlayer)
+                        && MatchManager.get().getPlayerMap(joiningPlayer) == null
+                        && !MatchManager.get().joinGame(joiningPlayer, GameType.ALL)) {
+                    SkyWarsReloaded.get().sendBungeeMsg(joiningPlayer, "Connect", SkyWarsReloaded.getCfg().getBungeeLobby());
+                }
+            }
+        }.runTaskLater(SkyWarsReloaded.get(), 2L);
+    }
+
+    public void endSession(final Player quittingPlayer, long delay) {
+        if (player != quittingPlayer) {
+            return;
+        }
+        new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (player == quittingPlayer && !quittingPlayer.isOnline()) {
+                    players.remove(uuid, PlayerStat.this);
+                }
+            }
+        }.runTaskLater(SkyWarsReloaded.get(), delay);
+    }
+
+    public static void discardOfflineStats(UUID uuid) {
+        players.remove(uuid.toString());
     }
     
     public static void updatePlayer(final String uuid) {
@@ -123,7 +146,14 @@ public class PlayerStat
 						new BukkitRunnable() {
 							@Override
 							public void run() {
-								if (PatrolUtils.isPatrolling(player)) return;
+                                if (!MatchManager.get().isCurrentPlayer(player) || player.isDead()
+                                        || player.getHealth() <= 0 || PatrolUtils.isPatrolling(player)) {
+                                    return;
+                                }
+                                PlayerData matchData = PlayerData.getPlayerData(player.getUniqueId());
+                                if (matchData != null && matchData.isRestoreOnRespawn()) {
+                                    return;
+                                }
 								if (Util.get().isSpawnWorld(player.getWorld())) {
 									if (MatchManager.get().getPlayerMap(player) != null) {
 										return;
@@ -274,16 +304,22 @@ public class PlayerStat
         this.losts = a1;
     }
         
-    static {
-        PlayerStat.players = new ConcurrentHashMap<>();
+    public boolean hasEloChange() {
+        return elo != lastQueuedElo;
+    }
+
+    public void markEloQueued() {
+        lastQueuedElo = elo;
     }
     
     public boolean isInitialized() {
         return this.initialized;
     }
     
-    public void setInitialized(final boolean a1) {
-        this.initialized = a1;
+    public void finishLoading() {
+        markEloQueued();
+        initialized = true;
+        scheduleInitialJoin();
     }
 
 	public void clear() {
@@ -291,7 +327,7 @@ public class PlayerStat
 		this.wins = 0;
 		this.kills = 0;
 		this.deaths = 0;
-		this.elo = 1500;
+		this.elo = STARTING_ELO;
 	}
 
 	public void setParticleEffect(String effect) {
@@ -461,12 +497,4 @@ public class PlayerStat
 		}
 	}
 
-	public static void removePlayer(String id) {
-		if (id == null) {
-			return;
-		}
-		if (getPlayerStats(id) != null) {
-			players.remove(id);
-		}
-	}
 }

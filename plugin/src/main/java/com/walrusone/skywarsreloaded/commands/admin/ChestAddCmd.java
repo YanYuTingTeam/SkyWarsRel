@@ -68,8 +68,10 @@ public class ChestAddCmd extends BaseCmd {
 		
 		List<ItemStack> items = new ArrayList<>();
 		if (method.equalsIgnoreCase("hand")) {
-			ItemStack item = SkyWarsReloaded.getNMS().getMainHandItem(player).clone();
-			items.add(item);
+			ItemStack item = SkyWarsReloaded.getNMS().getMainHandItem(player);
+			if (item != null && item.getType() != Material.AIR) {
+				items.add(item);
+			}
 		} else {
 			ItemStack[] inventory = player.getInventory().getContents(); 
 			for (ItemStack item : inventory) {
@@ -79,6 +81,10 @@ public class ChestAddCmd extends BaseCmd {
 			}
 		}
 		
+		if (items.isEmpty()) {
+			player.sendMessage(new Messaging.MessageFormatter().format("error.no-chest-items"));
+			return false;
+		}
 		SkyWarsReloaded.getCM().addItems(items, ct, percent);
 		String meth = "INVENTORY";
 		if (method.equalsIgnoreCase("hand")) {
