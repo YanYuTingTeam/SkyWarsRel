@@ -5,7 +5,7 @@ SkyWarsReloaded
 
 - QQ群 `892702519`
 - 官网 [www.mcyyt.cn](https://www.mcyyt.cn)
-- 抖音/bilibili/快手: `我的世界烟雨庭`
+- 抖音/bilibili/快手/小红书: `我的世界烟雨庭`
 
 A world based, feature rich SkyWars Plugin.
 For more info and detailed usage instructions, visit:
