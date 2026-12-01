@@ -907,8 +907,7 @@ public class MatchManager
                     .replace("{player}", killer.getName())
                     .replace("{distance}", String.format("%.2f", distance));
             String notice = ChatColor.translateAlternateColorCodes('&', bowKill);
-            message(gameMap, notice);
-            player.sendMessage(notice);
+            Bukkit.broadcastMessage(notice);
         }
         if (SkyWarsReloaded.getCfg().economyEnabled()) {
             VaultUtils.get().give(killer, multiplier * SkyWarsReloaded.getCfg().getKillerEco());
