@@ -146,7 +146,14 @@ public class PlayerStat
 						new BukkitRunnable() {
 							@Override
 							public void run() {
-								if (PatrolUtils.isPatrolling(player)) return;
+                                if (!MatchManager.get().isCurrentPlayer(player) || player.isDead()
+                                        || player.getHealth() <= 0 || PatrolUtils.isPatrolling(player)) {
+                                    return;
+                                }
+                                PlayerData matchData = PlayerData.getPlayerData(player.getUniqueId());
+                                if (matchData != null && matchData.isRestoreOnRespawn()) {
+                                    return;
+                                }
 								if (Util.get().isSpawnWorld(player.getWorld())) {
 									if (MatchManager.get().getPlayerMap(player) != null) {
 										return;
