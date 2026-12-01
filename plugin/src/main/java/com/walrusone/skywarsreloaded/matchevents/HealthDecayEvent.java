@@ -57,6 +57,10 @@ public class HealthDecayEvent extends MatchEvent {
 			br = new BukkitRunnable() {
 				@Override
 				public void run() {
+					if (gMap.getMatchState() != MatchState.PLAYING) {
+						endEvent(false);
+						return;
+					}
 					if (length != -1) {
 						if (count >= length) {
 							endEvent(false);
@@ -65,12 +69,18 @@ public class HealthDecayEvent extends MatchEvent {
 					if (gMap.getMatchState().equals(MatchState.PLAYING)) {
 						if (gMap.getAlivePlayers().size() > 1) {
 				    		for (Player player: gMap.getAlivePlayers()) {
+								if (gMap.getMatchState() != MatchState.PLAYING) {
+									break;
+								}
 				    			if (player != null) {
 				    				double newHealth = player.getHealth() - 1;
 				    				if (newHealth < 0) {
 				    					newHealth = 0;
 				    				}
 				    				player.setHealth(newHealth);
+									if (gMap.getMatchState() != MatchState.PLAYING) {
+										break;
+									}
 				    			}
 				    		}
 				    	}

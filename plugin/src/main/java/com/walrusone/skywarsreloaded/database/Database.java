@@ -140,10 +140,6 @@ public class Database {
 	    }
 	    
 	    boolean doesPlayerExist(String fId) throws SQLException {
-	        if (checkConnection()) {
-	            return false;
-	        }
-
 	        int count = 0;
 	        Connection connection = null;
 	        PreparedStatement preparedStatement = null;
@@ -191,10 +187,6 @@ public class Database {
 	    }
 
 	    void createNewPlayer(String fId, String name) throws SQLException {
-	        if (checkConnection()) {
-	            return;
-	        }
-
 	        Connection connection = null;
 	        PreparedStatement preparedStatement = null;
 

@@ -28,23 +28,23 @@ public class ArenaDamageListener implements Listener {
 			target = (Player) event.getEntity();
 			GameMap gameMap = MatchManager.get().getPlayerMap(target);
 			if (gameMap != null) {
-				if(!gameMap.getSpectators().contains(target.getUniqueId())) {
-					if (gameMap.getMatchState() == MatchState.ENDING || gameMap.getMatchState() == MatchState.WAITINGSTART) {
-						event.setCancelled(true);
+				if (gameMap.getMatchState() == MatchState.ENDING || gameMap.getMatchState() == MatchState.WAITINGSTART) {
+					event.setCancelled(true);
+					return;
+				}
+				if (!gameMap.getSpectators().contains(target.getUniqueId())) {
+					event.setCancelled(false);
+					if (gameMap.getProjectilesOnly()) {
+						if (damager instanceof Projectile) {
+							doProjectile(gameMap, damager, event, target);
+						} else if (damager instanceof Player) {
+							event.setCancelled(true);
+						}
 					} else {
-						event.setCancelled(false);
-						if (gameMap.getProjectilesOnly()) {
-							if (damager instanceof Projectile) {
-								doProjectile(gameMap, damager, event, target);
-							} else if (damager instanceof Player) {
-								event.setCancelled(true);
-							}
-						} else {
-							if (damager instanceof Projectile) {
-								doProjectile(gameMap, damager, event, target);
-							} else if (damager instanceof Player) {
-								doPVP(damager, target, event, gameMap);
-							}
+						if (damager instanceof Projectile) {
+							doProjectile(gameMap, damager, event, target);
+						} else if (damager instanceof Player) {
+							doPVP(damager, target, event, gameMap);
 						}
 					}
 				}
@@ -153,7 +153,7 @@ public class ArenaDamageListener implements Listener {
 			Player player = (Player) event.getEntity();
 			GameMap gameMap = MatchManager.get().getPlayerMap(player);
 			if (gameMap != null) {
-				if (gameMap.getMatchState() == MatchState.WAITINGSTART) {
+				if (gameMap.getMatchState() == MatchState.WAITINGSTART || gameMap.getMatchState() == MatchState.ENDING) {
 					event.setCancelled(true);
 				}
 			}		

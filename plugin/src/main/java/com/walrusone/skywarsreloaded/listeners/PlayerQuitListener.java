@@ -31,12 +31,16 @@ public class PlayerQuitListener implements Listener
 		if (gameMap == null) {
 			final PlayerStat statNoGame = PlayerStat.getPlayerStats(id);
 			if (statNoGame != null) {
-				new BukkitRunnable() {
-					@Override
-					public void run() {
-						DataStorage.get().saveStats(statNoGame);
-					}
-				}.runTaskAsynchronously(SkyWarsReloaded.get());
+				if (SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
+					DataStorage.get().saveStats(statNoGame);
+				} else {
+					new BukkitRunnable() {
+						@Override
+						public void run() {
+							DataStorage.get().saveStats(statNoGame);
+						}
+					}.runTaskAsynchronously(SkyWarsReloaded.get());
+				}
 			}
 			new BukkitRunnable() {
 				@Override
@@ -49,12 +53,16 @@ public class PlayerQuitListener implements Listener
 
 		final PlayerStat statBeforeLeave = PlayerStat.getPlayerStats(id);
 		if (statBeforeLeave != null) {
-			new BukkitRunnable() {
-				@Override
-				public void run() {
-					DataStorage.get().saveStats(statBeforeLeave);
-				}
-			}.runTaskAsynchronously(SkyWarsReloaded.get());
+			if (SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
+				DataStorage.get().saveStats(statBeforeLeave);
+			} else {
+				new BukkitRunnable() {
+					@Override
+					public void run() {
+						DataStorage.get().saveStats(statBeforeLeave);
+					}
+				}.runTaskAsynchronously(SkyWarsReloaded.get());
+			}
 		}
 
 		MatchManager.get().playerLeave(a1.getPlayer(), DamageCause.CUSTOM, true, true, true);

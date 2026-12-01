@@ -251,26 +251,44 @@ public class SkyWarsReloaded extends JavaPlugin implements PluginMessageListener
         }
         PlayerData.getPlayerData().clear();
         final ArrayList<PlayerStat> snapshot = new ArrayList<>(PlayerStat.getPlayers());
-        final CountDownLatch latch = new CountDownLatch(1);
-        new BukkitRunnable() {
-            public void run() {
-                try {
-                    for (final PlayerStat fData : snapshot) {
-                        DataStorage.get().saveStats(fData);
-                    }
-                } finally {
-                    latch.countDown();
-                }
+        boolean statsWriterIdle = true;
+        if (getConfig().getBoolean("sqldatabase.enabled")) {
+            for (final PlayerStat playerStat : snapshot) {
+                DataStorage.get().saveStats(playerStat);
             }
-        }.runTaskAsynchronously(this);
-        try {
-            latch.await(5, TimeUnit.SECONDS);
-        } catch (InterruptedException ignored) {
+            boolean statsFlushed = DataStorage.get().flushQueueAndWait(10, TimeUnit.SECONDS);
+            boolean writerIdle = DataStorage.get().awaitWriterIdle(10, TimeUnit.SECONDS);
+            statsWriterIdle = writerIdle;
+            if (!statsFlushed || !writerIdle) {
+                DataStorage.get().persistPendingWrites();
+            }
+        } else {
+            final CountDownLatch latch = new CountDownLatch(1);
+            new BukkitRunnable() {
+                public void run() {
+                    try {
+                        for (final PlayerStat fData : snapshot) {
+                            DataStorage.get().saveStats(fData);
+                        }
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            }.runTaskAsynchronously(this);
+            try {
+                latch.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
         if (db != null) {
-            getLogger().info("Database closed");
-            db.close();
-            db = null;
+            if (statsWriterIdle) {
+                getLogger().info("Database closed");
+                db.close();
+                db = null;
+            } else {
+                getLogger().severe("Database pool left open because the stats writer did not stop before shutdown");
+            }
         }
 	}
 	
@@ -411,6 +429,8 @@ public class SkyWarsReloaded extends JavaPlugin implements PluginMessageListener
 	                    public void run() {
 	                        db = newDb;
 	                        getLogger().info("Database connected");
+                        DataStorage.get().flushQueue();
+                        DataStorage.get().loadUninitializedStats();
 	                    }
 	                }.runTask(SkyWarsReloaded.get());
 	            }

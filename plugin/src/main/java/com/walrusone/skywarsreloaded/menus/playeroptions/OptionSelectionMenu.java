@@ -158,12 +158,16 @@ public class OptionSelectionMenu {
 
             PlayerStat ps = PlayerStat.getPlayerStats(player);
             option.setEffect(ps);
-            new BukkitRunnable() {
-            	@Override
-            	public void run() {
-            		DataStorage.get().saveStats(ps);
-            	}
-            }.runTaskAsynchronously(SkyWarsReloaded.get());
+            if (SkyWarsReloaded.get().getConfig().getBoolean("sqldatabase.enabled")) {
+                DataStorage.get().saveStats(ps);
+            } else {
+                new BukkitRunnable() {
+                    @Override
+                    public void run() {
+                        DataStorage.get().saveStats(ps);
+                    }
+                }.runTaskAsynchronously(SkyWarsReloaded.get());
+            }
             Util.get().playSound(player, player.getLocation(), SkyWarsReloaded.getCfg().getConfirmeSelctionSound(), 1, 1);
             player.sendMessage(option.getUseMessage());
             new OptionsSelectionMenu(player);
