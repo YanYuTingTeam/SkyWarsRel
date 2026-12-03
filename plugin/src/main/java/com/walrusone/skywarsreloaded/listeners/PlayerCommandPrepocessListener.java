@@ -61,7 +61,6 @@ public class PlayerCommandPrepocessListener implements Listener
     	if (gMap != null) {
     		if (splited[0].equalsIgnoreCase("/spawn")) {
             	e.setCancelled(true);
-            	gMap.getSpectators().remove(e.getPlayer().getUniqueId());
             	MatchManager.get().removeSpectator(e.getPlayer());
             	return;
     		}
