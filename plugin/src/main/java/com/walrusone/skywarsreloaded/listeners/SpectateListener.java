@@ -71,8 +71,7 @@ public class SpectateListener implements Listener{
     @EventHandler(priority = EventPriority.NORMAL)
     public void onInventoryClick(InventoryClickEvent event) {
         if (!(event.getWhoClicked() instanceof Player)
-                || event.getRawSlot() < event.getView().getTopInventory().getSize()
-                || event.getRawSlot() >= event.getView().countSlots()) {
+                || event.getRawSlot() < event.getView().getTopInventory().getSize()) {
             return;
         }
         Player player = (Player) event.getWhoClicked();
