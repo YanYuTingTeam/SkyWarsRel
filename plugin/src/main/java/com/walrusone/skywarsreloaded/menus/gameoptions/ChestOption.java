@@ -91,7 +91,8 @@ public class ChestOption extends GameOption {
 
 	@Override
 	public Vote getRandomVote() {
-		return Vote.getRandom("chest");
+		int end = gameMap.allowScanvenger() ? voteList.size() : voteList.indexOf(Vote.CHESTSCAVENGER);
+		return voteList.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(1, end));
 	}
 
 	@Override

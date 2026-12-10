@@ -53,6 +53,7 @@ public class HealthDecayEvent extends MatchEvent {
 	public void doEvent() {
 		if (gMap.getMatchState() == MatchState.PLAYING) {
 			this.fired = true;
+			count = 0;
 			sendTitle();
 			br = new BukkitRunnable() {
 				@Override
@@ -64,6 +65,7 @@ public class HealthDecayEvent extends MatchEvent {
 					if (length != -1) {
 						if (count >= length) {
 							endEvent(false);
+							return;
 						}
 					}
 					if (gMap.getMatchState().equals(MatchState.PLAYING)) {

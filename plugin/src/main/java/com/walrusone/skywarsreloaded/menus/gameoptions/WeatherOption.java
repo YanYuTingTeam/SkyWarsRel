@@ -2,10 +2,10 @@ package com.walrusone.skywarsreloaded.menus.gameoptions;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 
 import com.walrusone.skywarsreloaded.enums.ScoreVar;
 import org.bukkit.Chunk;
+import org.bukkit.Location;
 import org.bukkit.WeatherType;
 import org.bukkit.World;
 import org.bukkit.block.Biome;
@@ -16,6 +16,8 @@ import com.walrusone.skywarsreloaded.enums.MatchState;
 import com.walrusone.skywarsreloaded.enums.Vote;
 import com.walrusone.skywarsreloaded.game.GameMap;
 import com.walrusone.skywarsreloaded.game.PlayerCard;
+import com.walrusone.skywarsreloaded.game.TeamCard;
+import com.walrusone.skywarsreloaded.menus.gameoptions.objects.CoordLoc;
 import com.walrusone.skywarsreloaded.managers.MatchManager;
 import com.walrusone.skywarsreloaded.utilities.Messaging;
 import com.walrusone.skywarsreloaded.utilities.Util;
@@ -117,19 +119,33 @@ public class WeatherOption extends GameOption {
 			gameMap.setNextStrike(Util.get().getRandomNum(3, 20));
 			gameMap.setStrikeCounter(0);
 		} else if (weather == Vote.WEATHERSNOW) {
-			World world = gameMap.getAlivePlayers().get(0).getWorld();
-			for (int x = -200; x < 200; x++) {
-				for (int z = -200; z < 200; z++) {
-					if (SkyWarsReloaded.getNMS().getVersion() < 13) {
-						world.setBiome(x, z, Biome.valueOf("ICE_MOUNTAINS"));
-					} else {
-						world.setBiome(x, z, Biome.SNOWY_TUNDRA);
-					}
+			World world = gameMap.getCurrentWorld();
+			CoordLoc center = gameMap.getSpectateSpawn();
+			if (center == null) {
+				for (TeamCard team : gameMap.getTeamCards()) {
+					center = team.getSpawn();
+					if (center != null) break;
 				}
 			}
-			List<Chunk> chunks = Util.get().getChunks(world);
-			for (Chunk chunk: chunks) {
-				world.refreshChunk(chunk.getX(), chunk.getZ());
+			if (center == null) {
+				Location spawn = world.getSpawnLocation();
+				center = new CoordLoc(spawn.getBlockX(), spawn.getBlockY(), spawn.getBlockZ());
+			}
+			int size = Math.max(1, SkyWarsReloaded.getCfg().getMaxMapSize());
+			int minX = center.getX() - size / 2;
+			int minZ = center.getZ() - size / 2;
+			int maxX = minX + size - 1;
+			int maxZ = minZ + size - 1;
+			Biome snow = SkyWarsReloaded.getNMS().getVersion() < 13
+					? Biome.valueOf("ICE_MOUNTAINS") : Biome.SNOWY_TUNDRA;
+			for (int x = minX; x <= maxX; x++) {
+				for (int z = minZ; z <= maxZ; z++) world.setBiome(x, z, snow);
+			}
+			for (Chunk chunk : world.getLoadedChunks()) {
+				if (chunk.getX() >= (minX >> 4) && chunk.getX() <= (maxX >> 4)
+						&& chunk.getZ() >= (minZ >> 4) && chunk.getZ() <= (maxZ >> 4)) {
+					world.refreshChunk(chunk.getX(), chunk.getZ());
+				}
 			}
 		}
 		for (Player player: gameMap.getAllPlayers()) {

@@ -45,7 +45,7 @@ public abstract class MatchEvent {
 	private void fireThisMatch() {
 		useThisMatch = false;
 		if (enabled) {
-			int rand = Util.get().getRandomNum(0, 100);
+			int rand = Util.get().getRandomNum(0, 99);
 			if (rand < chance) {
 				useThisMatch = true;
 			}

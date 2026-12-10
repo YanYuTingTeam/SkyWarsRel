@@ -120,7 +120,7 @@ public abstract class GameOption {
 			if (player != null) {
 				Vote vote = getVote(pCard);
 				if (vote != null) {
-					if ((vote == Vote.TIMERANDOM || vote == Vote.WEATHERRANDOM || vote == Vote.MODIFIERRANDOM || vote == Vote.CHESTRANDOM) && getRandom) {
+					if ((vote == Vote.TIMERANDOM || vote == Vote.WEATHERRANDOM || vote == Vote.MODIFIERRANDOM || vote == Vote.CHESTRANDOM || vote == Vote.HEALTHRANDOM) && getRandom) {
 						vote = getRandomVote();
 					}
 					int multiplier = Util.get().getMultiplier(player);

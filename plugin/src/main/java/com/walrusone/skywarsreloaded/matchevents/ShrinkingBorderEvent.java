@@ -62,24 +62,22 @@ public class ShrinkingBorderEvent extends MatchEvent {
 			WorldBorder wb = getGameMap().getCurrentWorld().getWorldBorder();
 			wb.setCenter(getGameMap().getSpectateSpawn().getX(), getGameMap().getSpectateSpawn().getZ());
 			wb.setSize(borderSize);
+			count = 0;
+			int interval = Math.max(1, delay);
 			br = new BukkitRunnable() {
 				@Override
 				public void run() {
-					if (length != -1) {
-						if (count >= length) {
-							endEvent(false);
-						}
-					}
-					if (gMap.getMatchState().equals(MatchState.PLAYING)) {
-						if (gMap.getAlivePlayers().size() > 1) {
-				    		wb.setSize(wb.getSize() - 1);
-				    	}
-						count++;
-					} else {
+					if (gMap.getMatchState() != MatchState.PLAYING) {
 						endEvent(false);
+						return;
 					}
+					count++;
+					if (length != 0 && count % interval == 0 && gMap.getAlivePlayers().size() > 1) {
+						wb.setSize(Math.max(1.0, wb.getSize() - 1));
+					}
+					if (length >= 0 && count >= length) endEvent(false);
 				}
-			}.runTaskTimer(SkyWarsReloaded.get(), delay * 20, 20);
+			}.runTaskTimer(SkyWarsReloaded.get(), 20L, 20L);
 		}
 	}
 

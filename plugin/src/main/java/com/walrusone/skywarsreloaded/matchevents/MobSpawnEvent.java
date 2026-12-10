@@ -86,7 +86,9 @@ public class MobSpawnEvent extends MatchEvent {
 						if (player != null) {
 							List<Block> blocks = getSpawnableBlocks(player.getLocation());
 							Collections.shuffle(blocks);
-							for (int i = 0; i < Util.get().getRandomNum(minMobsPerPlayer, maxMobsPerPlayer); i++) {
+							int requested = Util.get().getRandomNum(minMobsPerPlayer, maxMobsPerPlayer);
+							int count = Math.min(requested, blocks.size());
+							for (int i = 0; i < count; i++) {
 								Location spawn = blocks.get(i).getLocation().clone().add(0, 1, 0);
 								LivingEntity ent = (LivingEntity) world.spawnEntity(spawn, EntityType.valueOf(mobs.get(ThreadLocalRandom.current().nextInt(0, mobs.size())).toUpperCase()));
 								if (ent instanceof Zombie || ent instanceof Skeleton) {
