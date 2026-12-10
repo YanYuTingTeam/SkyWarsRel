@@ -49,7 +49,24 @@ public class PlayerInteractListener implements Listener {
 
 	@EventHandler(priority = EventPriority.HIGHEST)
     public void onClick(final PlayerInteractEvent a1) {
-    	final GameMap gameMap = MatchManager.get().getPlayerMap(a1.getPlayer());
+        final Player player = a1.getPlayer();
+        final GameMap gameMap = MatchManager.get().getPlayerMap(player);
+        if ((a1.getAction() == Action.RIGHT_CLICK_AIR || a1.getAction() == Action.RIGHT_CLICK_BLOCK)
+                && a1.getItem() != null && a1.getItem().isSimilar(SkyWarsReloaded.getIM().getItem("kitvote"))) {
+            a1.setCancelled(true);
+            if (gameMap != null && gameMap.getMatchState() == MatchState.WAITINGSTART
+                    && gameMap.getCurrentWorld() == player.getWorld()
+                    && !gameMap.getSpectators().contains(player.getUniqueId())) {
+                if (SkyWarsReloaded.getCfg().kitVotingEnabled()) {
+                    SkyWarsReloaded.getIC().show(player, gameMap.getKitVoteOption().getKey());
+                } else {
+                    new KitSelectionMenu(player);
+                }
+                Util.get().playSound(player, player.getLocation(), SkyWarsReloaded.getCfg().getOpenKitMenuSound(), 1, 1);
+            }
+            return;
+        }
+
     	if (gameMap == null) {
     		if (Util.get().isSpawnWorld(a1.getPlayer().getWorld())) {
     			if (SkyWarsReloaded.getCfg().protectLobby()) {
@@ -127,7 +144,6 @@ public class PlayerInteractListener implements Listener {
 						}
             		}
             	}
-    			Player player = a1.getPlayer();
             	if (a1.getAction() == Action.RIGHT_CLICK_BLOCK && (SkyWarsReloaded.getNMS().getMainHandItem(player) == null || SkyWarsReloaded.getNMS().getMainHandItem(player).getType() == Material.AIR)) {
             		Material signPost = SkyWarsReloaded.getNMS().getMaterial("SIGN_POST").getType();
             		 if (a1.getClickedBlock().getType() == Material.WALL_SIGN || a1.getClickedBlock().getType() == signPost) {
@@ -163,16 +179,7 @@ public class PlayerInteractListener implements Listener {
 				a1.setCancelled(true);
 				if (a1.getAction() == Action.RIGHT_CLICK_AIR || a1.getAction() == Action.RIGHT_CLICK_BLOCK) {
 					if (a1.hasItem()) {
-						Player player = a1.getPlayer();
-						if (a1.getItem().equals(SkyWarsReloaded.getIM().getItem("kitvote"))) {
-							if (SkyWarsReloaded.getCfg().kitVotingEnabled()) {
-								SkyWarsReloaded.getIC().show(player, gameMap.getKitVoteOption().getKey());
-							} else {
-								new KitSelectionMenu(a1.getPlayer());
-							}
-							Util.get().playSound(player, player.getLocation(), SkyWarsReloaded.getCfg().getOpenKitMenuSound(), 1, 1);
-							return;
-						} else if (a1.getItem().equals(SkyWarsReloaded.getIM().getItem("votingItem"))) {
+						if (a1.getItem().equals(SkyWarsReloaded.getIM().getItem("votingItem"))) {
 							if (a1.getPlayer().hasPermission("sw.votemenu")) {
 								new VotingMenu(a1.getPlayer());
 								Util.get().playSound(player, player.getLocation(), SkyWarsReloaded.getCfg().getOpenChestMenuSound(), 1, 1);
