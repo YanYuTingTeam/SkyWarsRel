@@ -49,6 +49,13 @@ public class NMSHandler implements NMS {
 		}
 	}
 	
+	@Override
+	public void clearStuckArrows(Player player) {
+		EntityPlayer handle = ((CraftPlayer) player).getHandle();
+		handle.o(0);
+		handle.at = 0;
+	}
+
 	public void updateChunks(World world, List<Chunk> chunks) {
 		for (Chunk currentChunk: chunks) {
 			net.minecraft.server.v1_8_R3.World mcWorld = ((CraftChunk) currentChunk).getHandle().world;

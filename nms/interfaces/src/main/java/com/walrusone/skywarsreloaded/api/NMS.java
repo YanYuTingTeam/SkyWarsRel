@@ -24,6 +24,7 @@ import org.bukkit.scoreboard.Scoreboard;
 public interface NMS {
 
 	public void respawnPlayer(Player player);
+	public void clearStuckArrows(Player player);
 	public void sendParticles(World world, String type, float x, float y, float z, float offsetX, float offsetY, float offsetZ, float data, int amount);
 	public FireworkEffect getFireworkEffect(Color one, Color two, Color three, Color four, Color five, Type type);
 	public void sendTitle(Player player, int fadein, int stay, int fadeout, String title, String subtitle);

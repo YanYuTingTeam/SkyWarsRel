@@ -266,6 +266,7 @@ public class MatchManager
                 player.setScoreboard(gameMap.getGameBoard().getScoreboard());
                 
         Util.get().clear(player);
+        SkyWarsReloaded.getNMS().clearStuckArrows(player);
         player.getInventory().setBoots(new ItemStack(Material.AIR, 1));
         player.getInventory().setChestplate(new ItemStack(Material.AIR, 1));
         player.getInventory().setHelmet(new ItemStack(Material.AIR, 1));
