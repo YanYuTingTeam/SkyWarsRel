@@ -139,17 +139,23 @@ public class PlayerCard {
 		if (!hyt) {
 			return (int) sum;
 		}
+		double taper = Math.max(0D, Math.min(1D, (preElo - 3000D) / 2000D));
+		float gainMult = (float) (2.5D - 1.2D * taper);
+		float placeBonus = (float) (2D * (1D - taper));
 		float change = Math.round(sum);
 		if (change > 0) {
-			change *= 2.5F;
+			change *= gainMult;
 		} else if (change < 0) {
 			if (preElo < 1800) {
 				change *= 0.8F;
 			}
 			change *= 1.3F;
 		}
-		change += (players - place) * 2F;
-		return Math.round(place == 1 ? Math.max(change, 15F) : change);
+		change += (players - place) * placeBonus;
+		if (place == 1 && preElo > 0) {
+			change = Math.max(change, Math.round(22500F / preElo));
+		}
+		return Math.round(change);
 	}
 
 	public UUID getUUID() {
