@@ -60,6 +60,7 @@ parties:
   maxPartySize: 4
 holograms: 
   enabled: false
+chest-repeat: false # 默认 false, 是否允许同一个箱子里出现多个相同 Material 的物品堆
 chests:
   maxItemsChest: 26
   maxItemsDoubleChest: 53 

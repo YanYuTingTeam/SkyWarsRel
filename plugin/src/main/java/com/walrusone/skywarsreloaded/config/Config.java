@@ -107,6 +107,7 @@ public class Config {
 	private boolean partyEnabled;
 	private List<String> lobbyWorlds;
 	
+	private boolean chestRepeat;
 	private int maxChest;
 	private int maxDoubleChest;
 	
@@ -338,6 +339,7 @@ public class Config {
 			partyEnabled = SkyWarsReloaded.get().getConfig().getBoolean("parties.enabled");
 			lobbyWorlds = SkyWarsReloaded.get().getConfig().getStringList("parties.lobbyWorlds");
 			
+			chestRepeat = SkyWarsReloaded.get().getConfig().getBoolean("chest-repeat", false);
 			maxChest =SkyWarsReloaded.get().getConfig().getInt("chests.maxItemsChest");
 			maxDoubleChest = SkyWarsReloaded.get().getConfig().getInt("chests.maxItemsDoubleChest");
 			
@@ -556,6 +558,7 @@ public class Config {
 		SkyWarsReloaded.get().getConfig().set("parties.enabled", partyEnabled);
 		SkyWarsReloaded.get().getConfig().set("parties.lobbyWorlds", lobbyWorlds);
 		
+		SkyWarsReloaded.get().getConfig().set("chest-repeat", chestRepeat);
 		SkyWarsReloaded.get().getConfig().set("chests.maxItemsChest", maxChest);
 		SkyWarsReloaded.get().getConfig().set("chests.maxItemsDoubleChest", maxDoubleChest);
 		
@@ -1136,6 +1139,10 @@ public class Config {
 
 	public double getEggDamage() {
 		return eggDamage;
+	}
+
+	public boolean chestRepeatEnabled() {
+		return chestRepeat;
 	}
 
 	public int getMaxDoubleChest() {

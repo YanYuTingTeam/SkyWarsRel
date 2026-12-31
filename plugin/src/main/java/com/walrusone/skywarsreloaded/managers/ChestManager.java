@@ -150,8 +150,14 @@ public class ChestManager {
         }
         Collections.shuffle(slots, random);
         Collections.shuffle(candidates, random);
-        for (int i = 0; i < Math.min(targetCount, candidates.size()); i++) {
-            inventory.setItem(slots.get(i), candidates.get(i).clone());
+        int count = Math.min(targetCount, candidates.size());
+        boolean repeat = SkyWarsReloaded.getCfg().chestRepeatEnabled();
+        Set<Material> used = EnumSet.noneOf(Material.class);
+        for (int i = 0; i < count; i++) {
+            ItemStack item = candidates.get(i);
+            if (repeat || used.add(item.getType())) {
+                inventory.setItem(slots.get(i), item.clone());
+            }
         }
     }
 
